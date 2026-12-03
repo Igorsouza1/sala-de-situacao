@@ -91,22 +91,49 @@ function useAgora(): Date {
   return agora
 }
 
-/** quanto a tela inteira é ampliada para a TV */
-function useEscala(): number {
-  const [escala, setEscala] = useState(1)
+/**
+ * A margem segura da TV, em % de cada lado. A TV amplia a imagem e esconde uma faixa das bordas (overscan); na de 55" da sala, ela
+ * cortava o brasão e a marca, encostados na borda esquerda. O mapa vai de ponta a ponta (perder a beira do satélite não faz falta);
+ * o painel, o passador, a legenda e os logos ficam dentro da área segura. 4% cobre o overscan comum (de 2% a 3,5%) com folga.
+ * Ajusta pelo endereço, sem publicar de novo: `?margem=0` numa TV ajustada para "tela inteira" (Just Scan), `?margem=6` se ainda cortar.
+ */
+const MARGEM_SEGURA_PADRAO = 4
+
+function margemSegura(): number {
+  const pedida = Number(new URLSearchParams(window.location.search).get("margem"))
+  return new URLSearchParams(window.location.search).has("margem") && Number.isFinite(pedida) ? Math.min(10, Math.max(0, pedida)) : MARGEM_SEGURA_PADRAO
+}
+
+interface Medida {
+  /** quanto a tela inteira é ampliada para a TV */
+  escala: number
+  /** a margem segura, em pixels do desenho: de cada lado (x) e em cima e embaixo (y) */
+  seguro: { x: number; y: number }
+}
+
+/**
+ * A escala conta só a área segura: ela tem sempre ALTURA_DESENHO de altura, então o painel cabe igual com ou sem margem, e o que se
+ * vê na TV fica do mesmo tamanho (a TV amplia a imagem na mesma proporção em que a margem a encolhe).
+ */
+function useMedida(): Medida {
+  const [medida, setMedida] = useState<Medida>({ escala: 1, seguro: { x: 0, y: 0 } })
   useEffect(() => {
-    const medir = () => setEscala(Math.max(1, window.innerHeight / ALTURA_DESENHO))
+    const p = margemSegura() / 100
+    const medir = () => {
+      const escala = Math.max(1, (window.innerHeight * (1 - 2 * p)) / ALTURA_DESENHO)
+      setMedida({ escala, seguro: { x: (p * window.innerWidth) / escala, y: (p * window.innerHeight) / escala } })
+    }
     medir()
     window.addEventListener("resize", medir)
     return () => window.removeEventListener("resize", medir)
   }, [])
-  return escala
+  return medida
 }
 
 export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const carga = useBoletim(regiaoId)
   const agora = useAgora()
-  const escala = useEscala()
+  const { escala, seguro } = useMedida()
   const minuto = Math.floor(agora.getTime() / 60_000)
   const dados = carga.estado === "pronto" ? carga.dados : null
   // a regra roda de novo a cada minuto: "há 3 dias" e "amanhã" andam com o relógio entre uma busca e outra
@@ -141,10 +168,10 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const enquadrar = useMemo(() => atual?.enquadrar ?? null, [chaveEnquadrar])
   const folga = {
-    top: (MARGEM + 24) * escala,
-    right: (MARGEM + 24) * escala,
-    bottom: (MARGEM * 2 + ALTURA_DOCK + 16) * escala,
-    left: (LARGURA_PAINEL + MARGEM + 24) * escala,
+    top: (seguro.y + MARGEM + 24) * escala,
+    right: (seguro.x + MARGEM + 24) * escala,
+    bottom: (seguro.y + MARGEM * 2 + ALTURA_DOCK + 16) * escala,
+    left: (seguro.x + LARGURA_PAINEL + MARGEM + 24) * escala,
   }
 
   const velho = dados ? desatualizado(dados.geradoEm, agora) : false
@@ -220,6 +247,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
       <div className="pointer-events-none absolute left-0 top-0" style={{ zoom: escala, width: `${100 / escala}vw`, height: `${100 / escala}vh` }}>
         <div className="relative h-full w-full">
           <Painel
+            seguro={seguro}
             regiao={dados?.regiao ?? null}
             cena={atual}
             indice={indice}
@@ -227,16 +255,17 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
             corpo={atual && dados ? <CorpoDaCena cena={atual} dados={dados} hoje={new Date()} satelite={satelite} fase={fase} /> : null}
             hora={<Hora agora={agora} geradoEm={dados?.geradoEm ?? null} velho={velho} />}
           />
-          {cenas.length > 0 && <Dock cenas={cenas} indice={indice} />}
-          {legenda.length > 0 && <Legenda itens={legenda} />}
-          <p className="absolute bottom-2 right-4 text-[11px] text-muted-foreground">Imagem de satélite: Esri</p>
+          {cenas.length > 0 && <Dock cenas={cenas} indice={indice} seguro={seguro} />}
+          {legenda.length > 0 && <Legenda itens={legenda} seguro={seguro} />}
+          <p className="absolute text-[11px] text-muted-foreground" style={{ bottom: seguro.y + 8, right: seguro.x + 16 }}>Imagem de satélite: Esri</p>
         </div>
       </div>
     </div>
   )
 }
 
-function Painel({ regiao, cena, indice, carga, corpo, hora }: {
+function Painel({ seguro, regiao, cena, indice, carga, corpo, hora }: {
+  seguro: Medida["seguro"]
   regiao: DadosTela["regiao"] | null
   cena: Cena | null
   indice: number
@@ -248,11 +277,12 @@ function Painel({ regiao, cena, indice, carga, corpo, hora }: {
   return (
     <section
       className="absolute inset-y-0 left-0 flex flex-col overflow-hidden border-r border-border bg-card"
-      style={{ width: LARGURA_PAINEL }}
+      // o fundo vai até a borda da TV; o conteúdo fica na área segura (a margem entra por dentro de cada faixa, que mantém a cor dela)
+      style={{ width: LARGURA_PAINEL + seguro.x }}
     >
       {/* cabeçalho de uma linha (19.2): quem é e de que fala a cena; a hora fica ao lado, discreta (o estado de cada assunto já está
           nos cartões, um "Atenção" geral aqui só repetia) */}
-      <header className="flex h-14 flex-none items-center gap-3 border-b border-border px-4">
+      <header className="flex flex-none items-center gap-3 border-b border-border px-4" style={{ height: 56 + seguro.y, paddingTop: seguro.y, paddingLeft: 16 + seguro.x }}>
         {regiao?.brasaoUrl && (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={regiao.brasaoUrl} alt="" className="h-8 w-8 flex-none rounded-sm object-contain" />
@@ -275,7 +305,7 @@ function Painel({ regiao, cena, indice, carga, corpo, hora }: {
         {hora}
       </header>
 
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/50">
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/50" style={{ paddingLeft: seguro.x }}>
         {carga === "carregando" && (
           <div className="space-y-4 p-4" aria-busy>
             {[0, 1, 2].map((i) => (
@@ -313,7 +343,7 @@ function Painel({ regiao, cena, indice, carga, corpo, hora }: {
       </div>
 
       {/* a marca assina a barra, embaixo e baixinho: está lá, sem pedir atenção */}
-      <footer className="flex h-10 flex-none items-center gap-1.5 bg-muted/50 px-5 text-muted-foreground">
+      <footer className="flex flex-none items-center gap-1.5 bg-muted/50 px-5 text-muted-foreground" style={{ height: 40 + seguro.y, paddingBottom: seguro.y, paddingLeft: 20 + seguro.x }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/logo-01.jpeg" alt="" className="h-4 w-4 rounded-sm object-cover opacity-60 mix-blend-multiply" />
         <span className="whitespace-nowrap text-[11px] font-medium tracking-wide">GEO PRISMA</span>
@@ -341,13 +371,14 @@ function Hora({ agora, geradoEm, velho }: { agora: Date; geradoEm: string | null
 }
 
 /** o dock da tela: o mesmo desenho do dock do mapa, só com as cenas (a marca fica na barra da esquerda); a de agora fica marcada e enche no tempo dela */
-function Dock({ cenas, indice }: { cenas: Cena[]; indice: number }) {
+function Dock({ cenas, indice, seguro }: { cenas: Cena[]; indice: number; seguro: Medida["seguro"] }) {
   return (
     <nav
       aria-label="Cenas"
       className="absolute flex -translate-x-1/2 items-center gap-0.5 rounded-md border border-border bg-card px-1 shadow-control"
       // no meio do mapa, não da tela: a barra da esquerda ocupa a sua parte
-      style={{ bottom: MARGEM, height: ALTURA_DOCK, left: `calc(${LARGURA_PAINEL}px + (100% - ${LARGURA_PAINEL}px) / 2)` }}
+      // no meio da parte segura do mapa
+      style={{ bottom: MARGEM + seguro.y, height: ALTURA_DOCK, left: `calc(${LARGURA_PAINEL + seguro.x}px + (100% - ${LARGURA_PAINEL + 2 * seguro.x}px) / 2)` }}
     >
       {cenas.map((c, i) => {
         const Icone = ICONE_CENA[c.id]
@@ -610,9 +641,9 @@ function Amostra({ item }: { item: ItemLegenda }) {
  * a legenda do mapa: só o que está desenhado agora. É consulta, não notícia: pequena, translúcida, sem borda e em cinza, para
  * não disputar o olhar com o painel e com o mapa (correção: "pode ser menor e mais discreta")
  */
-function Legenda({ itens }: { itens: ItemLegenda[] }) {
+function Legenda({ itens, seguro }: { itens: ItemLegenda[]; seguro: Medida["seguro"] }) {
   return (
-    <div className="absolute rounded-lg bg-card/80 px-2 py-1.5 shadow-control backdrop-blur-sm" style={{ right: MARGEM, bottom: MARGEM + 16 }}>
+    <div className="absolute rounded-lg bg-card/80 px-2 py-1.5 shadow-control backdrop-blur-sm" style={{ right: MARGEM + seguro.x, bottom: MARGEM + 16 + seguro.y }}>
       <p className="text-[10px] font-medium text-muted-foreground">No mapa</p>
       <ul className="mt-1 space-y-0.5">
         {itens.map((i) => (
