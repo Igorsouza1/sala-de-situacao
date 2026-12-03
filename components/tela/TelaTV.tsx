@@ -404,10 +404,12 @@ const mmTexto = (v: number) => v.toLocaleString("pt-BR", { maximumFractionDigits
 /** o que o círculo da estação mostra: a temperatura, a chuva das 24 horas, ou a chuva por hora da última leitura */
 type ModoClima = "temperatura" | "chuva" | "chuva-hora"
 
-/** o número de chuva no círculo: traço sem leitura, "seco" sem chuva, o valor com a unidade pequena embaixo */
-function NumeroDeChuva({ valor, seco, unidade }: { valor: number | null; seco: boolean; unidade: string }) {
+/**
+ * o número de chuva no círculo: traço sem leitura, senão a medida com a unidade pequena embaixo. Sem chuva é 0 mm, não "seco"
+ * (correção: "não faz sentido, é 0, a medida usada pra isso"): a estação mede, e o número diz o que ela mediu.
+ */
+function NumeroDeChuva({ valor, unidade }: { valor: number | null; unidade: string }) {
   if (valor == null) return <span className="text-[11px] font-semibold leading-none">–</span>
-  if (seco) return <span className="text-[9px] font-semibold leading-none">seco</span>
   return (
     <span className="flex flex-col items-center gap-px">
       <span className="text-[10px] font-semibold tabular-nums leading-none tracking-tight">{mmTexto(valor)}</span>
@@ -430,9 +432,9 @@ function CirculoClima({ estacao: e, modo, escala, apagado }: { estacao: EstacaoC
     : corDoClima(intensidadeCalor(e.temperatura), "var(--color-crit)")
   const chave = modo
   const numero = modo === "chuva" ? (
-    <NumeroDeChuva valor={e.chuva24h} seco={(e.chuva24h ?? 0) < 0.2} unidade="mm" />
+    <NumeroDeChuva valor={e.chuva24h} unidade="mm" />
   ) : modo === "chuva-hora" ? (
-    <NumeroDeChuva valor={e.chuvaAgora} seco={(e.chuvaAgora ?? 0) <= 0} unidade="mm/h" />
+    <NumeroDeChuva valor={e.chuvaAgora} unidade="mm/h" />
   ) : (
     <span className="text-[11px] font-semibold tabular-nums leading-none tracking-tight">{e.temperatura != null ? `${Math.round(e.temperatura)}°` : "–"}</span>
   )

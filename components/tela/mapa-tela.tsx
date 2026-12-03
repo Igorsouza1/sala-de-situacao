@@ -16,6 +16,18 @@ import { rgbDoToken } from "./cor-token"
 
 const VOO_MS = 2400
 
+// A TV mostra, ninguém mexe: o mapa gasta o mínimo de memória que basta para ser visto a três metros.
+// Um processo auxiliar só. No MapLibre 6 já é o padrão, menos no motor do Safari (base de muito navegador de TV), que abre até
+// três: os desenhos da tela são poucos e um basta. Vale antes do primeiro mapa (só a /tela importa este arquivo).
+maplibregl.setWorkerCount(1)
+/** satélite visto de longe não precisa de nitidez dobrada: numa TV 4K que se diz "retina", a área de desenho seria 4 vezes maior */
+const PIXEL_RATIO = 1
+/**
+ * o mapa não se mexe (o mesmo enquadramento, ou um voo curto entre cenas): poucos ladrilhos na memória. A tela usa ~36; 60 guarda
+ * a volta dos voos sem baixar de novo
+ */
+const LADRILHOS_GUARDADOS = 60
+
 /** o véu das unidades de conservação: o bastante para tingir o satélite, pouco para não virar assunto */
 export const OPACIDADE_UNIDADES = 0.42
 /** as nuvens já vêm com a transparência de cada uma (a nuvem sem chuva meio apagada); a camada inteira só um pouco menos */
@@ -136,6 +148,8 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       interactive: false,
       attributionControl: false,
       fadeDuration: 0,
+      pixelRatio: PIXEL_RATIO,
+      maxTileCacheSize: LADRILHOS_GUARDADOS,
     })
     mapa.current = m
     m.on("load", () => {

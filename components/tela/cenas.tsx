@@ -10,7 +10,7 @@ import {
   chuvaDas24hNasEstacoes,
   chuvaHoraAHora,
   chuvaPorHoraNasEstacoes,
-  proximasHoras,
+  vaiChover,
   type HoraDaSerie,
   type SateliteAgora,
   contarFocos,
@@ -19,7 +19,6 @@ import {
   estadoEstacao,
   estadoFocos,
   intensidadeCalor,
-  previsao,
   daEsquerdaParaDireita,
   ultimas24h,
   vento,
@@ -182,7 +181,7 @@ const NOME_PLACAR: Record<Placar["assunto"], string> = { chuva: "Chuva", focos: 
 function CenaAbertura({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
   const reduzir = useReducedMotion()
   const r = ultimas24h(dados, hoje)
-  const prev = dados.previsao ? previsao(dados.previsao.dias, hoje) : null
+  const prev = dados.previsao ? vaiChover(dados.previsao.horas, dados.previsao.dias, hoje) : null
   const entrar = (ordem: number) => ({
     initial: reduzir ? { opacity: 0 } : { opacity: 0, y: 8 },
     animate: { opacity: 1, y: 0 },
@@ -536,10 +535,8 @@ function SerieDeHoras({ serie }: { serie: HoraDaSerie[] }) {
  */
 function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTela; hoje: Date; satelite: SateliteDaCena; fase: FaseChuva; duracaoMs: number }) {
   const p = dados.previsao
-  const prev = previsao(p?.dias, hoje)
-  const horas = proximasHoras(p?.horas, hoje)
+  const vai = vaiChover(p?.horas, p?.dias, hoje)
   const dias = (p?.dias ?? []).filter((d) => differenceInCalendarDays(dia(d.data), hoje) >= 0).slice(0, 5)
-  const maior = dias.reduce((m, d) => Math.max(m, d.chuvaMm), 0)
 
   const temEstacoes = dados.clima.length > 0
   const porHora = chuvaPorHoraNasEstacoes(dados.clima)
@@ -579,7 +576,7 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
                           altura={20}
                           itens={taxas.map((e) => {
                             const v = e.chuvaAgora as number
-                            return { valor: v, texto: v > 0 ? `${num(v)} mm/h` : "seco" }
+                            return { valor: v, texto: `${num(v)} mm/h` }
                           })}
                         />
                       </div>
@@ -608,7 +605,7 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
                             // sem nome (C41): cada barra é um círculo do mapa, na mesma ordem (oeste para leste) e com o mesmo valor
                             itens={totais.map((e) => {
                               const v = e.chuva24h as number
-                              return { valor: v, texto: v >= 0.2 ? `${num(v)} mm` : "seco" }
+                              return { valor: v, texto: `${num(v)} mm` }
                             })}
                           />
                         </div>
@@ -650,10 +647,10 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
         </div>
       </Cartao>
       {p && (
-        <Cartao titulo="Vai chover?" icone={CloudRain} tom={horas ? pior(horas.tom, prev.tom) : prev.tom} ordem={1}>
-          {/* primeiro as horas (é o "vai chover?" de quem olha a TV agora), os dias embaixo e nas barras */}
-          {/* sem apoio embaixo: a previsão dos dias está nas barras (o apoio repetia "hoje: 5,2 mm") */}
-          <Frase frase={horas?.frase ?? prev.frase} />
+        <Cartao titulo="Vai chover?" icone={CloudRain} tom={vai.tom} ordem={1}>
+          {/* a frase diz o dia, e a barra acesa é esse dia: o olho vai da frase à barra sem procurar (vaiChover). O apoio só aparece
+              quando outro dia tem chuva forte */}
+          <Frase frase={vai.frase} apoio={vai.apoio} />
           <div className="mt-4">
             <Barras
               cor="var(--color-water)"
@@ -663,8 +660,8 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
                 return {
                   rotulo: nome.charAt(0).toUpperCase() + nome.slice(1),
                   valor: d.chuvaMm,
-                  texto: d.chuvaMm >= 1 ? `${num(d.chuvaMm)} mm` : "seco",
-                  destaque: maior >= 1 && d.chuvaMm === maior,
+                  texto: `${num(d.chuvaMm)} mm`,
+                  destaque: d.data === vai.destaque,
                 }
               })}
             />

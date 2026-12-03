@@ -4,6 +4,7 @@ import {
   chuvaHoraAHora,
   chuvaPorHoraNasEstacoes,
   proximasHoras,
+  vaiChover,
   type HoraPrevisao,
   contarFocos,
   desatualizado,
@@ -285,6 +286,37 @@ describe("a ordem das estações no painel", () => {
   it("é a do mapa: da esquerda (oeste) para a direita (leste)", () => {
     const e = (id: string, lon: number) => ({ id, ponto: [lon, -21] as [number, number] })
     expect(daEsquerdaParaDireita([e("cidade", -56.48), e("leste", -56.3), e("oeste", -56.7)]).map((x) => x.id)).toEqual(["oeste", "cidade", "leste"])
+  })
+})
+
+describe("vai chover? a frase diz o dia, e a barra acesa é esse dia", () => {
+  const h = (inicio: string, mm: number): HoraPrevisao => ({ inicio, chuvaMm: mm, probabilidade: 90 })
+  const d = (data: string, chuvaMm: number) => ({ data, chuvaMm, probabilidade: 80, tMax: 30, tMin: 21 })
+  // hoje 5,2 (já choveu de manhã), amanhã 14, sábado 15: antes a frase falava de amanhã e a barra acesa era a de sábado
+  const dias = [d("2026-12-03", 5.2), d("2026-12-04", 14), d("2026-12-05", 15), d("2026-12-06", 13)]
+
+  it("chuva nas próximas horas: diz o dia e acende ele", () => {
+    const horas = [h("2026-12-03T13:00", 0), h("2026-12-04T02:00", 0), h("2026-12-04T03:00", 3), h("2026-12-04T04:00", 0)]
+    expect(vaiChover(horas, dias, HOJE)).toEqual({ tom: "ok", frase: "Chuva amanhã, a partir das 3h", apoio: null, destaque: "2026-12-04" })
+    expect(vaiChover([h("2026-12-03T13:00", 0), h("2026-12-03T19:00", 12)], dias, HOJE)).toMatchObject({ tom: "atencao", frase: "Chuva forte hoje, a partir das 19h", destaque: "2026-12-03" })
+    expect(vaiChover([h("2026-12-03T12:00", 2), h("2026-12-03T13:00", 2), h("2026-12-03T14:00", 0)], dias, HOJE)).toMatchObject({ frase: "Chuva agora, até as 14h", destaque: "2026-12-03" })
+  })
+
+  it("sem chuva nas próximas horas: o próximo dia com chuva (a de hoje já passou)", () => {
+    expect(vaiChover([h("2026-12-03T13:00", 0)], dias, HOJE)).toEqual({ tom: "ok", frase: "Próxima chuva amanhã: 14 mm", apoio: null, destaque: "2026-12-04" })
+    expect(vaiChover(null, dias, HOJE)).toMatchObject({ frase: "Chuva prevista hoje: 5,2 mm", destaque: "2026-12-03" })
+  })
+
+  it("a chuva forte de outro dia vira o apoio, e o estado pega o mais grave", () => {
+    const horas = [h("2026-12-03T13:00", 0), h("2026-12-04T03:00", 3)]
+    expect(vaiChover(horas, [d("2026-12-04", 6), d("2026-12-05", 60)], HOJE)).toEqual({
+      tom: "crit", frase: "Chuva amanhã, a partir das 3h", apoio: "Chuva forte prevista no sábado: 60 mm", destaque: "2026-12-04",
+    })
+  })
+
+  it("sem chuva nenhuma, nada aceso", () => {
+    expect(vaiChover([h("2026-12-03T13:00", 0)], [d("2026-12-04", 0)], HOJE)).toEqual({ tom: "ok", frase: "Sem chuva nos próximos dias", apoio: null, destaque: null })
+    expect(vaiChover(null, null, HOJE)).toMatchObject({ tom: "neutro", frase: "Sem previsão do tempo" })
   })
 })
 

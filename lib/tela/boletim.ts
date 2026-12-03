@@ -264,6 +264,65 @@ export function proximasHoras(horas: HoraPrevisao[] | null | undefined, hoje: Da
   return { tom, frase: `${oQue} a partir d${inicio.artigo} ${inicio.texto}` }
 }
 
+/**
+ * "Vai chover?" numa frase que diz o DIA, e qual barra dos dias acende: sempre o dia de que a frase fala (correção: "fala a partir
+ * das 3h de amanhã e destaca sábado, fica confuso"). Primeiro as próximas horas (é o que quem olha a TV quer saber); sem chuva
+ * nelas, o primeiro dia com chuva; o dia de chuva forte que não é o da frase vira o apoio, para o alerta não sumir.
+ */
+export function vaiChover(
+  horas: HoraPrevisao[] | null | undefined,
+  dias: DiaPrevisao[] | null | undefined,
+  hoje: Date,
+): { tom: Tom; frase: string; apoio: string | null; destaque: string | null } {
+  const proximos = (dias ?? []).filter((d) => diasAtras(d.data, hoje) <= 0).slice(0, 5)
+  const grave = proximos.find((d) => temChuva(d) && forcaDaChuva(d.chuvaMm)?.nome === "forte") ?? proximos.find((d) => temChuva(d) && forcaDaChuva(d.chuvaMm))
+  const alerta = (destaque: string | null) => {
+    if (!grave || grave.data === destaque) return null
+    return `Chuva ${forcaDaChuva(grave.chuvaMm)?.nome} prevista ${diaDaPrevisao(grave.data, hoje).replace(/-feira$/, "")}: ${mm(grave.chuvaMm)}`
+  }
+  const tomDoDia = (d: DiaPrevisao | undefined) => (d && forcaDaChuva(d.chuvaMm)?.tom) || "ok"
+  const comAlerta = (tom: Tom, destaque: string | null) => (grave && grave.data !== destaque ? (PESO[tomDoDia(grave)] < PESO[tom] ? tomDoDia(grave) : tom) : tom)
+
+  const janela = (horas ?? []).slice(0, HORAS_A_FRENTE)
+  const i = janela.findIndex(horaComChuva)
+  if (i >= 0) {
+    let j = i
+    while (j + 1 < janela.length && horaComChuva(janela[j + 1])) j++
+    const forte = janela.slice(i, j + 1).some((h) => h.chuvaMm >= CHUVA_FORTE_HORA)
+    const oQue = forte ? "Chuva forte" : "Chuva"
+    const destaque = janela[i].inicio.slice(0, 10)
+    const tom = comAlerta(forte ? "atencao" : "ok", destaque)
+    // "as 15h", "a 1h", "a meia-noite"
+    const as = (iso: string) => {
+      const h = Number(iso.slice(11, 13))
+      return h === 0 ? "a meia-noite" : h === 1 ? "a 1h" : `as ${h}h`
+    }
+    const quando = differenceInCalendarDays(dia(janela[i].inicio), hoje)
+    let frase: string
+    if (i === 0) {
+      if (j === janela.length - 1) frase = `${oQue} agora e nas próximas horas`
+      else {
+        const fim = janela[j + 1].inicio
+        frase = `${oQue} agora, até ${as(fim)}${differenceInCalendarDays(dia(fim), hoje) >= 1 ? " de amanhã" : ""}`
+      }
+    } else if (quando >= 1) frase = `${oQue} amanhã, a partir d${as(janela[i].inicio)}`
+    else frase = `${oQue} hoje, a partir d${as(janela[i].inicio)}`
+    return { tom, frase, apoio: alerta(destaque), destaque }
+  }
+
+  // com a previsão por hora e sem chuva nas próximas horas, a chuva de hoje já passou (o dia soma as horas que se foram): a
+  // próxima é de amanhã em diante
+  const porHora = !!horas && horas.length > 0
+  const primeiro = proximos.find((d) => temChuva(d) && (!porHora || diasAtras(d.data, hoje) < 0))
+  if (primeiro) {
+    const quando = diaDaPrevisao(primeiro.data, hoje).replace(/-feira$/, "")
+    const frase = `${porHora ? "Próxima chuva" : "Chuva prevista"} ${quando}: ${mm(primeiro.chuvaMm)}`
+    return { tom: comAlerta(tomDoDia(primeiro), primeiro.data), frase, apoio: alerta(primeiro.data), destaque: primeiro.data }
+  }
+  if (!dias || dias.length === 0) return { tom: "neutro", frase: "Sem previsão do tempo", apoio: null, destaque: null }
+  return { tom: "ok", frase: "Sem chuva nos próximos dias", apoio: null, destaque: null }
+}
+
 /** o que o satélite disse, já em frase (lib/tela/nuvens.ts, fraseDoSatelite), para a etapa do satélite em "Como está agora" */
 export interface SateliteAgora {
   tom: Tom
