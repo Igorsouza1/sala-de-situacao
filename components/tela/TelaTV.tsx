@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { format } from "date-fns"
 import { ptBR } from "date-fns/locale"
@@ -9,6 +9,8 @@ import { TOM_COR } from "@/components/situacao/estado"
 import { CloudRain } from "lucide-react"
 import {
   alertaDoMes,
+  alertasPorImovel,
+  focosPorImovel,
   desatualizado,
   estadoEstacao,
   focoDesdeOntem,
@@ -16,13 +18,15 @@ import {
   intensidadeChuva,
   intensidadeChuvaHora,
   montarBoletim,
+  nomeDoImovel,
   type Cena,
   type DadosTela,
   type EstacaoClima,
+  type PassoCena,
   type UnidadeTela,
 } from "@/lib/tela/boletim"
 import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia } from "@/lib/tela/nuvens"
-import { MapaTela, OPACIDADE_UNIDADES, type Marca, type NuvensMapa } from "./mapa-tela"
+import { MapaTela, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type Marca, type NuvensMapa } from "./mapa-tela"
 import { CorpoDaCena, ETAPA_MS, ICONE_CENA, type FaseChuva, type SateliteDaCena } from "./cenas"
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
 import { NUVEM_VELHA_MS, nuvensDoBoletim, useQuadroDaAnimacao, type Nuvens } from "./use-nuvens"
@@ -37,8 +41,18 @@ const ALTURA_DESENHO = 660
 const MARGEM = 16
 /** a barra da esquerda: sólida, de cima a baixo; o mapa fica com o resto */
 const LARGURA_PAINEL = 400
+/**
+ * a barra inteira (letras, espaços, cartões) um pouco menor que o resto da tela (pedido: "a sidebar pode ser um pouco menor, as
+ * fontes de maneira geral diminuir"): encolhe junto, na proporção, sem mexer em cada tamanho (C38)
+ */
+const ESCALA_PAINEL = 0.9
+/** a largura que a barra ocupa na tela, em pixels do desenho */
+const LARGURA_VISTA = LARGURA_PAINEL * ESCALA_PAINEL
 /** o passador das cenas: 40% menor que o dock do mapa principal (era 56); é sinal de onde estamos, não conteúdo */
 const ALTURA_DOCK = 34
+
+/** até onde o mapa aproxima um imóvel: o pequeno ainda aparece inteiro e grande, sem chegar ao ladrilho borrado do satélite */
+const ZOOM_IMOVEL = 15
 
 /** de quanto em quanto a TV busca o boletim de novo */
 const BUSCA_MS = 10 * 60_000
@@ -94,21 +108,25 @@ function useAgora(): Date {
 /**
  * A margem segura da TV, em % de cada lado. A TV amplia a imagem e esconde uma faixa das bordas (overscan); na de 55" da sala, ela
  * cortava o brasão e a marca, encostados na borda esquerda. O mapa vai de ponta a ponta (perder a beira do satélite não faz falta);
- * o painel, o passador, a legenda e os logos ficam dentro da área segura. 4% cobre o overscan comum (de 2% a 3,5%) com folga.
- * Ajusta pelo endereço, sem publicar de novo: `?margem=0` numa TV ajustada para "tela inteira" (Just Scan), `?margem=6` se ainda cortar.
+ * o painel, o passador, a legenda e os logos ficam dentro da área segura. Ajustada olhando a TV: a barra 3% mais para a esquerda
+ * (fica 1%, mais a folga de dentro dela) e a legenda levemente mais para a direita (3%).
+ * Ajusta pelo endereço, sem publicar de novo: `?margem=0` numa TV em "tela inteira" (Just Scan), `?margem=5` põe 5% em todos os lados.
  */
-const MARGEM_SEGURA_PADRAO = 4
+const MARGEM_SEGURA_PADRAO = { esquerda: 1, direita: 3, vertical: 4 }
 
-function margemSegura(): number {
-  const pedida = Number(new URLSearchParams(window.location.search).get("margem"))
-  return new URLSearchParams(window.location.search).has("margem") && Number.isFinite(pedida) ? Math.min(10, Math.max(0, pedida)) : MARGEM_SEGURA_PADRAO
+function margemSegura(): typeof MARGEM_SEGURA_PADRAO {
+  const busca = new URLSearchParams(window.location.search)
+  const pedida = Number(busca.get("margem"))
+  if (!busca.has("margem") || !Number.isFinite(pedida)) return MARGEM_SEGURA_PADRAO
+  const m = Math.min(10, Math.max(0, pedida))
+  return { esquerda: m, direita: m, vertical: m }
 }
 
 interface Medida {
   /** quanto a tela inteira é ampliada para a TV */
   escala: number
-  /** a margem segura, em pixels do desenho: de cada lado (x) e em cima e embaixo (y) */
-  seguro: { x: number; y: number }
+  /** a margem segura, em pixels do desenho */
+  seguro: { esquerda: number; direita: number; y: number }
 }
 
 /**
@@ -116,12 +134,16 @@ interface Medida {
  * vê na TV fica do mesmo tamanho (a TV amplia a imagem na mesma proporção em que a margem a encolhe).
  */
 function useMedida(): Medida {
-  const [medida, setMedida] = useState<Medida>({ escala: 1, seguro: { x: 0, y: 0 } })
+  const [medida, setMedida] = useState<Medida>({ escala: 1, seguro: { esquerda: 0, direita: 0, y: 0 } })
   useEffect(() => {
-    const p = margemSegura() / 100
+    const m = margemSegura()
     const medir = () => {
-      const escala = Math.max(1, (window.innerHeight * (1 - 2 * p)) / ALTURA_DESENHO)
-      setMedida({ escala, seguro: { x: (p * window.innerWidth) / escala, y: (p * window.innerHeight) / escala } })
+      const v = m.vertical / 100
+      // também encolhe: o navegador da TV pode dizer que a tela tem menos de ALTURA_DESENHO de altura (a Samsung de 55" mede a tela
+      // em pixels maiores), e com a escala presa em 1 o desenho passava da tela e ficava cortado, como se estivesse com zoom
+      const escala = (window.innerHeight * (1 - 2 * v)) / ALTURA_DESENHO
+      const x = (pct: number) => (pct / 100) * window.innerWidth / escala
+      setMedida({ escala, seguro: { esquerda: x(m.esquerda), direita: x(m.direita), y: (v * window.innerHeight) / escala } })
     }
     medir()
     window.addEventListener("resize", medir)
@@ -163,15 +185,36 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     return () => clearTimeout(t)
   }, [idAtual, indice, total])
 
+  // a cena que anda por partes (os focos: a visão do mês, depois um imóvel de cada vez). A contagem depende só de qual cena está
+  // no ar, como a das etapas da chuva: o boletim refeito a cada minuto não a recomeça
+  const passos = atual?.passos ?? null
+  const [passo, setPasso] = useState(0)
+  const temposDosPassos = passos?.map((p) => p.segundos).join(",") ?? ""
+  useEffect(() => {
+    setPasso(0)
+    if (!temposDosPassos.includes(",")) return
+    const tempos = temposDosPassos.split(",").map(Number)
+    const timers: ReturnType<typeof setTimeout>[] = []
+    let ate = 0
+    tempos.slice(0, -1).forEach((t, i) => {
+      ate += t * 1000
+      timers.push(setTimeout(() => setPasso(i + 1), ate))
+    })
+    return () => timers.forEach(clearTimeout)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idAtual, indice])
+  const passoAtual: PassoCena | null = passos ? passos[Math.min(passo, passos.length - 1)] : null
+
   // o mesmo enquadramento não faz o mapa voar de novo
-  const chaveEnquadrar = atual?.enquadrar.join(",") ?? ""
+  const enquadrarDaVez = passoAtual?.enquadrar ?? atual?.enquadrar ?? null
+  const chaveEnquadrar = enquadrarDaVez?.join(",") ?? ""
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const enquadrar = useMemo(() => atual?.enquadrar ?? null, [chaveEnquadrar])
+  const enquadrar = useMemo(() => enquadrarDaVez, [chaveEnquadrar])
   const folga = {
     top: (seguro.y + MARGEM + 24) * escala,
-    right: (seguro.x + MARGEM + 24) * escala,
+    right: (seguro.direita + MARGEM + 24) * escala,
     bottom: (seguro.y + MARGEM * 2 + ALTURA_DOCK + 16) * escala,
-    left: (seguro.x + LARGURA_PAINEL + MARGEM + 24) * escala,
+    left: (seguro.esquerda + LARGURA_VISTA + MARGEM + 24) * escala,
   }
 
   const velho = dados ? desatualizado(dados.geradoEm, agora) : false
@@ -210,20 +253,33 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dados, minuto],
   )
+  // os imóveis com foco e com alerta: no mapa só na cena do assunto deles, com o número que têm na lista do painel
+  const imoveisDe: AssuntoImovel | null = atual?.id === "focos" || atual?.id === "desmatamento" ? atual.id : null
+  const imoveisMapa = useMemo<ImovelMapa[]>(() => {
+    if (!dados) return []
+    const comFoco = new Set(focosPorImovel(dados.focos, dados.imoveis ?? [], hoje).imoveis.map((g) => g.imovel.cod))
+    const comAlerta = new Set(alertasPorImovel(dados.alertas, dados.imoveis ?? [], hoje).imoveis.map((g) => g.imovel.cod))
+    return (dados.imoveis ?? []).map((i) => ({ id: i.cod, geometria: i.geometria, focos: comFoco.has(i.cod), desmatamento: comAlerta.has(i.cod) }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dados, minuto])
+  const ordemDosImoveis = (assunto: AssuntoImovel) =>
+    (cenas.find((c) => c.id === assunto)?.passos ?? []).flatMap((p) => (p.imovel ? [p.imovel] : []))
+  const voltas = { focos: ordemDosImoveis("focos"), desmatamento: ordemDosImoveis("desmatamento") }
   const alertasMapa = useMemo(
     () => (dados?.alertas ?? []).map((a) => ({ geometria: a.geometria, recente: alertaDoMes(a, hoje) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dados, minuto],
   )
-  // na cena da chuva o círculo de cada estação mostra a chuva das 24 horas; nas outras, a temperatura agora
-  // (enquanto as nuvens passam, os círculos saem: os dois falam de chuva em azul, e juntos não se sabe qual azul é qual)
+  // na cena da chuva o círculo de cada estação mostra a chuva das 24 horas; nas outras, a temperatura agora. Enquanto as nuvens
+  // passam, os círculos ficam (pedido): a chuva medida no chão e a nuvem no céu, juntas; o anel branco separa o círculo da nuvem
   const modoClima: ModoClima = !naChuva ? "temperatura" : fase === "hora" ? "chuva-hora" : "chuva"
-  const marcas = dados ? marcasDoMapa(dados, hoje, escala, modoClima, fase === "nuvens") : []
+  const marcas = dados ? marcasDoMapa(dados, hoje, escala, modoClima, voltas, imoveisDe, passoAtual?.imovel ?? null) : []
   // a chuva e as nuvens não entram na legenda: o painel da cena da chuva já traz a amostra junto do que ela explica
   const legenda = dados
     ? itensDaLegenda(
         dados.regiao.vizinhos != null, dados.regiao.unidades, focosMapa, alertasMapa, marcas.some((m) => m.id.startsWith("estacao-")),
         modoClima === "temperatura" && marcas.some((m) => m.id.startsWith("clima-")),
+        imoveisDe && imoveisMapa.some((i) => i[imoveisDe]) ? imoveisDe : null,
       )
     : []
 
@@ -240,6 +296,10 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           marcas={marcas}
           folga={folga}
           nuvens={nuvensMapa}
+          imoveis={imoveisMapa}
+          imoveisDe={imoveisDe}
+          imovelAtivo={imoveisDe ? passoAtual?.imovel ?? null : null}
+          zoomMax={passoAtual?.imovel ? ZOOM_IMOVEL : undefined}
         />
       )}
 
@@ -252,12 +312,12 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
             cena={atual}
             indice={indice}
             carga={carga.estado}
-            corpo={atual && dados ? <CorpoDaCena cena={atual} dados={dados} hoje={new Date()} satelite={satelite} fase={fase} /> : null}
+            corpo={atual && dados ? <CorpoDaCena cena={atual} dados={dados} hoje={new Date()} satelite={satelite} fase={fase} passo={passo} /> : null}
             hora={<Hora agora={agora} geradoEm={dados?.geradoEm ?? null} velho={velho} />}
           />
           {cenas.length > 0 && <Dock cenas={cenas} indice={indice} seguro={seguro} />}
           {legenda.length > 0 && <Legenda itens={legenda} seguro={seguro} />}
-          <p className="absolute text-[11px] text-muted-foreground" style={{ bottom: seguro.y + 8, right: seguro.x + 16 }}>Imagem de satélite: Esri</p>
+          <p className="absolute text-[11px] text-muted-foreground" style={{ bottom: seguro.y + 8, right: seguro.direita + 16 }}>Imagem de satélite: Esri</p>
         </div>
       </div>
     </div>
@@ -274,15 +334,19 @@ function Painel({ seguro, regiao, cena, indice, carga, corpo, hora }: {
   hora: React.ReactNode
 }) {
   const reduzir = useReducedMotion()
+  const esquerda = seguro.esquerda / ESCALA_PAINEL
+  const y = seguro.y / ESCALA_PAINEL
   return (
     <section
-      className="absolute inset-y-0 left-0 flex flex-col overflow-hidden border-r border-border bg-card"
-      // o fundo vai até a borda da TV; o conteúdo fica na área segura (a margem entra por dentro de cada faixa, que mantém a cor dela)
-      style={{ width: LARGURA_PAINEL + seguro.x }}
+      className="tema-bonito absolute inset-y-0 left-0 flex flex-col overflow-hidden border-r border-border bg-card"
+      // o fundo vai até a borda da TV; o conteúdo fica na área segura (a margem entra por dentro de cada faixa, que mantém a cor dela).
+      // Dentro dela tudo está no tamanho dela (ESCALA_PAINEL): a margem, que é da tela, é dividida por ele
+      style={{ zoom: ESCALA_PAINEL, width: LARGURA_PAINEL + esquerda }}
     >
-      {/* cabeçalho de uma linha (19.2): quem é e de que fala a cena; a hora fica ao lado, discreta (o estado de cada assunto já está
-          nos cartões, um "Atenção" geral aqui só repetia) */}
-      <header className="flex flex-none items-center gap-3 border-b border-border px-4" style={{ height: 56 + seguro.y, paddingTop: seguro.y, paddingLeft: 16 + seguro.x }}>
+      {/* cabeçalho de uma linha (19.2): de que fala a cena e de onde; a hora desceu para o rodapé, no canto (o estado de cada assunto
+          já está nos cartões, um "Atenção" geral aqui só repetia). O brasão afastado da borda, para respirar (pedido) */}
+      {/* o topo no azul do brasão (pedido), texto branco, com o fio de ouro da cana embaixo: a faixa de cima diz "é a TV de Bonito" de longe */}
+      <header className="flex flex-none items-center gap-3 border-b-[3px] border-bonito-ouro bg-bonito px-4 text-primary-foreground" style={{ height: 56 + y, paddingTop: y, paddingLeft: 28 + esquerda }}>
         {regiao?.brasaoUrl && (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={regiao.brasaoUrl} alt="" className="h-8 w-8 flex-none rounded-sm object-contain" />
@@ -297,15 +361,14 @@ function Painel({ seguro, regiao, cena, indice, carga, corpo, hora }: {
               transition={{ duration: 0.3 }}
               className="truncate whitespace-nowrap text-base font-semibold tracking-tight"
             >
-              {cena ? (cena.id === "abertura" ? `${regiao?.nome ?? ""} agora` : cena.titulo) : "Preparando o boletim"}
+              {cena ? (cena.id === "abertura" ? "Agora" : cena.titulo) : "Preparando o boletim"}
             </motion.h1>
           </AnimatePresence>
-          <p className="truncate text-xs text-muted-foreground">{regiao ? `${regiao.nome}${regiao.uf ? ` · ${regiao.uf}` : ""}` : "Carregando o município"}</p>
+          <p className="truncate text-xs text-primary-foreground/85">{regiao ? `${regiao.nome}${regiao.uf ? ` · ${regiao.uf}` : ""}` : "Carregando o município"}</p>
         </div>
-        {hora}
       </header>
 
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/50" style={{ paddingLeft: seguro.x }}>
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/50" style={{ paddingLeft: esquerda }}>
         {carga === "carregando" && (
           <div className="space-y-4 p-4" aria-busy>
             {[0, 1, 2].map((i) => (
@@ -342,23 +405,36 @@ function Painel({ seguro, regiao, cena, indice, carga, corpo, hora }: {
         )}
       </div>
 
-      {/* a marca assina a barra, embaixo e baixinho: está lá, sem pedir atenção */}
-      <footer className="flex flex-none items-center gap-1.5 bg-muted/50 px-5 text-muted-foreground" style={{ height: 40 + seguro.y, paddingBottom: seguro.y, paddingLeft: 20 + seguro.x }}>
+      {/* a marca assina a barra, embaixo e baixinho, e a hora fica no canto oposto: os dois estão lá, sem pedir atenção */}
+      <footer className="flex flex-none items-center gap-1.5 bg-muted/50 px-5 text-muted-foreground" style={{ height: 40 + y, paddingBottom: y, paddingLeft: 20 + esquerda }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/logo-01.jpeg" alt="" className="h-4 w-4 rounded-sm object-cover opacity-60 mix-blend-multiply" />
         <span className="whitespace-nowrap text-[11px] font-medium tracking-wide">GEO PRISMA</span>
+        <div className="ml-auto">{hora}</div>
       </footer>
     </section>
   )
 }
 
-/** a hora, no canto do cabeçalho: está lá para quem quiser, sem disputar com a cena */
+const nadaMuda = () => () => {}
+
+/**
+ * a hora, no canto do rodapé: está lá para quem quiser, sem disputar com a cena. Só no navegador: o servidor tem outro relógio
+ * (e outro fuso), e a hora dele não bate com a da TV (erro de hidratação "18:43 / 18:42"). Ela entra clareando, sem pular
+ */
 function Hora({ agora, geradoEm, velho }: { agora: Date; geradoEm: string | null; velho: boolean }) {
+  const noNavegador = useSyncExternalStore(nadaMuda, () => true, () => false)
   const dia = format(agora, "EEEE, d 'de' MMM", { locale: ptBR }).replace("-feira", "")
   return (
     <div className="flex-none text-right text-[10px] leading-tight text-muted-foreground">
-      <p>
-        <span className="font-mono font-medium tabular-nums">{format(agora, "HH:mm")}</span> · {dia}
+      <p className={`transition-opacity duration-300 ${noNavegador ? "opacity-100" : "opacity-0"}`}>
+        {noNavegador ? (
+          <>
+            <span className="font-mono font-medium tabular-nums">{format(agora, "HH:mm")}</span> · {dia}
+          </>
+        ) : (
+          "\u00a0"
+        )}
       </p>
       {geradoEm && (
         <p className="mt-px flex items-center justify-end gap-1">
@@ -378,7 +454,7 @@ function Dock({ cenas, indice, seguro }: { cenas: Cena[]; indice: number; seguro
       className="absolute flex -translate-x-1/2 items-center gap-0.5 rounded-md border border-border bg-card px-1 shadow-control"
       // no meio do mapa, não da tela: a barra da esquerda ocupa a sua parte
       // no meio da parte segura do mapa
-      style={{ bottom: MARGEM + seguro.y, height: ALTURA_DOCK, left: `calc(${LARGURA_PAINEL + seguro.x}px + (100% - ${LARGURA_PAINEL + 2 * seguro.x}px) / 2)` }}
+      style={{ bottom: MARGEM + seguro.y, height: ALTURA_DOCK, left: `calc(${LARGURA_VISTA + seguro.esquerda}px + (100% - ${LARGURA_VISTA + seguro.esquerda + seguro.direita}px) / 2)` }}
     >
       {cenas.map((c, i) => {
         const Icone = ICONE_CENA[c.id]
@@ -455,7 +531,7 @@ function NumeroDeChuva({ valor, unidade }: { valor: number | null; unidade: stri
  * chuva, azul mais intenso. Número em Plex Sans seminegrito, não em mono: sozinho num selo ele não alinha com nada, e a mono
  * (larga, com serifa no 1) ficava espremida no círculo (DESIGN.md 5, exceção). Na troca de cena o número faz crossfade e a cor desliza, sem piscar (DESIGN.md 8.1).
  */
-function CirculoClima({ estacao: e, modo, escala, apagado }: { estacao: EstacaoClima; modo: ModoClima; escala: number; apagado: boolean }) {
+function CirculoClima({ estacao: e, modo, escala }: { estacao: EstacaoClima; modo: ModoClima; escala: number }) {
   const reduzir = useReducedMotion()
   const { fundo, textoClaro } =
     modo === "chuva" ? corDoClima(intensidadeChuva(e.chuva24h), "var(--color-water)")
@@ -470,7 +546,7 @@ function CirculoClima({ estacao: e, modo, escala, apagado }: { estacao: EstacaoC
     <span className="text-[11px] font-semibold tabular-nums leading-none tracking-tight">{e.temperatura != null ? `${Math.round(e.temperatura)}°` : "–"}</span>
   )
   return (
-    <Some apagado={apagado} escala={escala}>
+    <div style={{ zoom: escala }} className="relative">
       <div
         className={`relative h-7 w-7 rounded-full shadow-control ring-2 ring-card transition-[background-color,color] duration-700 ease-out ${textoClaro ? "text-card" : "text-foreground"}`}
         style={{ background: fundo }}
@@ -488,39 +564,92 @@ function CirculoClima({ estacao: e, modo, escala, apagado }: { estacao: EstacaoC
           </motion.span>
         </AnimatePresence>
       </div>
-    </Some>
+    </div>
   )
 }
 
-/** a marca do mapa que sai de cena encolhe e some, e volta crescendo (8.1); no lugar dela, nada pisca */
-function Some({ apagado, escala, children }: { apagado: boolean; escala: number; children: React.ReactNode }) {
+/**
+ * o número do imóvel no mapa, o mesmo da lista do painel, na mesma cor quando é a vez dele: liga a linha ao lugar sem ler nome.
+ * Fica no mapa o tempo todo e só aparece na cena do assunto dele: entra crescendo e sai encolhendo (8.1), nada brota nem some de vez.
+ */
+function NumeroDoImovel({ numero, visivel, escala }: { numero: number; visivel: boolean; escala: number }) {
   const reduzir = useReducedMotion()
   return (
     <motion.div
       style={{ zoom: escala }}
-      className="relative"
       initial={false}
-      animate={apagado ? { opacity: 0, scale: reduzir ? 1 : 0.6 } : { opacity: 1, scale: 1 }}
-      transition={{ duration: 0.4, ease: [0.2, 0.8, 0.2, 1] }}
+      animate={visivel ? { opacity: 1, scale: 1 } : { opacity: 0, scale: reduzir ? 1 : 0.6 }}
+      transition={{ duration: 0.5, ease: [0.2, 0.8, 0.2, 1] }}
     >
-      {children}
+      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-card font-mono text-[11px] font-semibold tabular-nums text-foreground shadow-control ring-2 ring-card">
+        {numero}
+      </span>
+    </motion.div>
+  )
+}
+
+/**
+ * o nome do imóvel da vez, em cima da borda norte dele: legível a três metros da TV (pedido: "o nome da fazenda precisa ficar
+ * mais evidente"). Fica fora do meio do imóvel para não cobrir os focos e os alertas; entra crescendo e sai encolhendo (8.1)
+ */
+function NomeDoImovel({ numero, nome, visivel, escala }: { numero: number; nome: string; visivel: boolean; escala: number }) {
+  const reduzir = useReducedMotion()
+  return (
+    <motion.div
+      style={{ zoom: escala, transformOrigin: "50% 100%" }}
+      initial={false}
+      animate={visivel ? { opacity: 1, scale: 1, y: 0 } : { opacity: 0, scale: reduzir ? 1 : 0.85, y: reduzir ? 0 : 6 }}
+      transition={{ duration: 0.5, ease: [0.2, 0.8, 0.2, 1] }}
+    >
+      <div className="flex max-w-[420px] items-center gap-2 rounded-full bg-bonito py-1.5 pl-1.5 pr-4 text-card shadow-control ring-2 ring-card">
+        <span className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-card font-mono text-[11px] font-semibold tabular-nums text-bonito">
+          {numero}
+        </span>
+        <span className="truncate text-base font-semibold leading-tight">{nome}</span>
+      </div>
     </motion.div>
   )
 }
 
 /**
  * as etiquetas do mapa: cada estação de tempo com a temperatura e a chuva medida, cada ponto de coleta com o estado do rio; sem
- * estação de tempo, a chuva estimada no meio do município
+ * estação de tempo, a chuva estimada no meio do município; o número dos imóveis que as cenas dos focos e do desmatamento aproximam
  */
-function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoClima, apagarChuva: boolean): Marca[] {
+function marcasDoMapa(
+  dados: DadosTela, hoje: Date, escala: number, modo: ModoClima,
+  /** os imóveis da volta de cada cena, na ordem da lista do painel */
+  voltas: Record<AssuntoImovel, string[]>, cenaDeImoveis: AssuntoImovel | null, imovelAtivo: string | null,
+): Marca[] {
   const marcas: Marca[] = []
+  for (const assunto of ["focos", "desmatamento"] as const) {
+    voltas[assunto].forEach((cod, i) => {
+      const imovel = (dados.imoveis ?? []).find((x) => x.cod === cod)
+      if (!imovel) return
+      const naCena = cenaDeImoveis === assunto
+      const daVez = naCena && imovelAtivo === cod
+      // na visão do mês, o número no meio do imóvel; na vez dele, o número sai e o nome entra na borda de cima
+      marcas.push({
+        id: `imovel-${assunto}-${cod}`,
+        ponto: imovel.centro,
+        ancora: "center",
+        conteudo: <NumeroDoImovel numero={i + 1} visivel={naCena && !daVez} escala={escala} />,
+      })
+      marcas.push({
+        id: `imovel-nome-${assunto}-${cod}`,
+        ponto: [(imovel.bbox[0] + imovel.bbox[2]) / 2, imovel.bbox[3]],
+        ancora: "bottom",
+        deslocar: [0, -10],
+        conteudo: <NomeDoImovel numero={i + 1} nome={nomeDoImovel(imovel)} visivel={daVez} escala={escala} />,
+      })
+    })
+  }
   for (const e of dados.clima) {
     marcas.push({
       id: `clima-${e.id}`,
       ponto: e.ponto,
       // o círculo é a estação: o meio dele fica em cima do lugar dela
       ancora: "center",
-      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} apagado={apagarChuva} />,
+      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} />,
     })
   }
   const chuva = dados.previsao?.chuva24h
@@ -530,8 +659,7 @@ function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoCl
       ponto: dados.regiao.centro,
       ancora: "center",
       conteudo: (
-        <Some apagado={apagarChuva} escala={escala}>
-        <div className="flex items-center gap-2 whitespace-nowrap rounded-lg bg-card px-3 py-2 shadow-control">
+        <div style={{ zoom: escala }} className="flex items-center gap-2 whitespace-nowrap rounded-lg bg-card px-3 py-2 shadow-control">
           <CloudRain className="h-4 w-4 flex-none" style={{ color: "var(--color-water)" }} aria-hidden />
           {chuva < 0.2 ? (
             <span className="text-sm font-medium">Não choveu nas últimas 24 horas</span>
@@ -542,7 +670,6 @@ function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoCl
             </>
           )}
         </div>
-        </Some>
       ),
     })
   }
@@ -567,7 +694,7 @@ function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoCl
   return marcas
 }
 
-type ItemLegenda = "limite" | "vizinhos" | "uc-parque" | "uc-monumento" | "uc-reserva" | "foco-recente" | "foco-mes" | "alerta-mes" | "alerta-ano" | "clima" | "estacao"
+type ItemLegenda = "limite" | "vizinhos" | "uc-parque" | "uc-monumento" | "uc-reserva" | "foco-recente" | "foco-mes" | "imovel-focos" | "alerta-mes" | "imovel-desmatamento" | "alerta-ano" | "clima" | "estacao"
 
 const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   limite: "Limite do município",
@@ -577,6 +704,8 @@ const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   "uc-reserva": "Reserva particular",
   "foco-recente": "Foco de calor desde ontem",
   "foco-mes": "Foco de calor no último mês",
+  "imovel-focos": "Imóvel rural com foco",
+  "imovel-desmatamento": "Imóvel rural com desmatamento",
   "alerta-mes": "Desmatamento no último mês",
   "alerta-ano": "Desmatamento no último ano",
   clima: "Temperatura: mais quente, mais vermelho",
@@ -591,6 +720,8 @@ function itensDaLegenda(
   estacoes: boolean,
   /** os círculos de temperatura (na cena da chuva eles mostram a chuva, e a amostra está no painel) */
   clima: boolean,
+  /** os imóveis do assunto da cena (só nas cenas dos focos e do desmatamento) */
+  imoveis: AssuntoImovel | null,
 ): ItemLegenda[] {
   const itens: ItemLegenda[] = ["limite"]
   if (vizinhos) itens.push("vizinhos")
@@ -599,8 +730,10 @@ function itensDaLegenda(
   }
   if (focos.some((f) => f.recente)) itens.push("foco-recente")
   if (focos.some((f) => !f.recente)) itens.push("foco-mes")
+  if (imoveis === "focos") itens.push("imovel-focos")
   if (alertas.some((a) => a.recente)) itens.push("alerta-mes")
   if (alertas.some((a) => !a.recente)) itens.push("alerta-ano")
+  if (imoveis === "desmatamento") itens.push("imovel-desmatamento")
   if (clima) itens.push("clima")
   if (estacoes) itens.push("estacao")
   return itens
@@ -624,7 +757,12 @@ function Amostra({ item }: { item: ItemLegenda }) {
     case "foco-recente":
       return <span className="h-2.5 w-2.5 rounded-full" style={{ background: "var(--color-crit)", boxShadow: "0 0 0 3px color-mix(in srgb, var(--color-crit) 25%, transparent)" }} />
     case "foco-mes":
-      return <span className="h-2 w-2 rounded-full" style={{ background: "var(--color-crit)", opacity: 0.6 }} />
+      return <span className="h-2 w-2 rounded-full" style={{ background: "var(--color-crit)", boxShadow: "0 0 0 1px color-mix(in srgb, var(--color-foreground) 20%, transparent)" }} />
+    // o véu vermelho leve e o fio branco do mapa; na legenda branca, um anel grafite por fora deixa o fio ser visto
+    case "imovel-focos":
+      return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/30" style={{ background: "color-mix(in srgb, var(--color-crit) 22%, transparent)" }} />
+    case "imovel-desmatamento":
+      return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/30" style={{ background: "color-mix(in srgb, var(--color-warn) 22%, transparent)" }} />
     case "alerta-mes":
       return <span className="h-3 w-3 rounded-[2px] border border-foreground" style={{ background: "color-mix(in srgb, var(--color-warn) 65%, transparent)" }} />
     case "alerta-ano":
@@ -643,9 +781,8 @@ function Amostra({ item }: { item: ItemLegenda }) {
  */
 function Legenda({ itens, seguro }: { itens: ItemLegenda[]; seguro: Medida["seguro"] }) {
   return (
-    <div className="absolute rounded-lg bg-card/80 px-2 py-1.5 shadow-control backdrop-blur-sm" style={{ right: MARGEM + seguro.x, bottom: MARGEM + 16 + seguro.y }}>
-      <p className="text-[10px] font-medium text-muted-foreground">No mapa</p>
-      <ul className="mt-1 space-y-0.5">
+    <div className="absolute rounded-lg bg-card/60 px-2 py-1.5 shadow-control backdrop-blur-sm" style={{ right: MARGEM + seguro.direita, bottom: MARGEM + 16 + seguro.y }}>
+      <ul className="space-y-0.5">
         {itens.map((i) => (
           <li key={i} className="flex items-center gap-1.5 text-[10px] leading-tight text-muted-foreground">
             <span className="flex w-3.5 flex-none items-center justify-center">

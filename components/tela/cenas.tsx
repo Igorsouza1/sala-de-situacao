@@ -3,7 +3,7 @@
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import type { LucideIcon } from "lucide-react"
 import { ArrowUp, CloudRain, Flame, LayoutGrid, Thermometer, TreePine, Waves } from "lucide-react"
-import { differenceInCalendarDays, parseISO, subDays, format } from "date-fns"
+import { differenceInCalendarDays, parseISO, format } from "date-fns"
 import { TOM_COR, TOM_PALAVRA, quando } from "@/components/situacao/estado"
 import {
   chuva24h,
@@ -14,6 +14,15 @@ import {
   type HoraDaSerie,
   type SateliteAgora,
   contarFocos,
+  focosPorDia,
+  focosPorImovel,
+  fraseDoImovel,
+  historicoDeFocos,
+  historicoDeDesmate,
+  alertasPorImovel,
+  fraseDoDesmate,
+  type AnoDoHistorico,
+  nomeDoImovel,
   diaDaPrevisao,
   estadoDesmatamento,
   estadoEstacao,
@@ -23,6 +32,7 @@ import {
   ultimas24h,
   vento,
   type Placar,
+  type FocosDoImovel,
   type Cena,
   type CenaId,
   type DadosTela,
@@ -118,18 +128,6 @@ function Frase({ frase, apoio }: { frase: string; apoio?: string | null }) {
   )
 }
 
-/** o número grande do cartão, sempre com o que ele conta ao lado (6.2 regra 14) */
-function Numero({ valor, unidade, legenda }: { valor: string; unidade?: string; legenda: string }) {
-  return (
-    <div>
-      <p className="flex items-baseline gap-1.5">
-        <span className="font-mono text-4xl font-medium tabular-nums leading-none tracking-tight">{valor}</span>
-        {unidade && <span className="font-mono text-base text-muted-foreground">{unidade}</span>}
-      </p>
-      <p className="mt-1.5 text-sm text-muted-foreground">{legenda}</p>
-    </div>
-  )
-}
 
 /** barras com o valor em cima e o rótulo embaixo, como o gráfico do Fogo Mensal */
 function Barras({ itens, cor, altura = 72 }: { itens: { rotulo?: string; valor: number; texto: string; destaque?: boolean }[]; cor: string; altura?: number }) {
@@ -157,10 +155,10 @@ function Barras({ itens, cor, altura = 72 }: { itens: { rotulo?: string; valor: 
 }
 
 /** a série diária em barras finas, sem números (o número está no cartão) */
-function SerieDias({ valores, cor }: { valores: number[]; cor: string }) {
+function SerieDias({ valores, cor, fina = false }: { valores: number[]; cor: string; fina?: boolean }) {
   const max = Math.max(1, ...valores)
   return (
-    <div className="flex h-10 items-end gap-[2px]" aria-hidden>
+    <div className={`flex h-10 items-end ${fina ? "gap-px" : "gap-[2px]"}`} aria-hidden>
       {valores.map((v, i) => (
         <div key={i} className="flex-1 rounded-t-[2px]" style={{ height: v > 0 ? `${Math.max(12, (v / max) * 100)}%` : "2px", background: v > 0 ? cor : "var(--color-border)" }} />
       ))}
@@ -529,7 +527,7 @@ function SerieDeHoras({ serie }: { serie: HoraDaSerie[] }) {
  * (pedido: "ter também a chuva por hora que tem na estação e mostrar com mais calma os detalhes que envolvem chuva"):
  *   1. Chuva por hora: a intensidade que cada estação mediu na última leitura; os círculos mostram ela.
  *   2. Últimas 24 horas: quanto choveu e quando, hora a hora; os círculos mostram o total.
- *   3. Nuvens no satélite: as duas últimas horas passam até a mais nova; os círculos saem.
+ *   3. Nuvens no satélite: as duas últimas horas passam até a mais nova; os círculos das 24 horas ficam no mapa.
  * A escala da cor de cada etapa fica nela, não numa legenda no canto do mapa: o olho não vai a dois lugares. "Vai chover?" é só
  * previsão, não está no mapa.
  */
@@ -672,59 +670,303 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
   )
 }
 
-function CenaFocos({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
+/** as pontas da série dos 30 dias, para ler o traço sem contar: o de mais à esquerda é de 30 dias atrás, o da direita é hoje */
+function PontasDosDias() {
+  return (
+    <div className="mt-1 flex justify-between text-[10px] leading-none text-muted-foreground" aria-hidden>
+      <span>Há 30 dias</span>
+      <span>Hoje</span>
+    </div>
+  )
+}
+
+/**
+ * um imóvel na lista de uma cena por imóvel (focos, desmatamento), no desenho das etapas da chuva: todos à vista, na ordem em que
+ * o mapa passa por eles, com o número que o imóvel leva no mapa. O da vez fica aceso e aberto, com o histórico, e um fio embaixo
+ * enche no tempo dele; os outros ficam numa linha, com o resumo à direita, na mesma coluna em todas as linhas (no da vez, "No mapa").
+ */
+function LinhaImovel({ numero, nome, resumo, larguraResumo, ativa, duracaoMs, frase, apoio, detalhe }: {
+  numero: number
+  nome: string
+  /** o que a linha apagada diz à direita: quantos focos, quantos hectares */
+  resumo: React.ReactNode
+  /** a coluna da direita tem a mesma largura em todas as linhas da lista (6.2 regra 8) */
+  larguraResumo: string
+  ativa: boolean
+  duracaoMs: number
+  frase: string
+  apoio: string | null
+  /** o que só aparece na vez dele: o mês e o histórico */
+  detalhe: React.ReactNode
+}) {
+  const reduzir = useReducedMotion()
+  return (
+    <div
+      className={`relative overflow-hidden rounded-md px-3 transition-[background-color,box-shadow] duration-500 ${ativa ? "py-3" : "py-2.5"}`}
+      style={{ background: ativa ? TINTA_ATIVA : "transparent", boxShadow: ativa ? `inset 0 0 0 1px ${FIO_ATIVO}` : "inset 0 0 0 1px transparent" }}
+    >
+      {/* o nome da fazenda é o que se lê de longe (pedido: "o nome da fazenda precisa ficar mais evidente"): o maior texto da linha */}
+      <div className="flex h-7 items-center gap-2.5">
+        <span
+          aria-hidden
+          className={`flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full font-mono text-[11px] font-semibold tabular-nums transition-colors duration-500 ${ativa ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
+        >
+          {numero}
+        </span>
+        <p className={`min-w-0 flex-1 truncate text-base font-semibold leading-tight transition-colors duration-500 ${ativa ? "text-foreground" : "text-foreground/70"}`}>{nome}</p>
+        <div className={`relative h-7 flex-none ${larguraResumo}`}>
+          <AnimatePresence initial={false}>
+            <motion.span
+              key={ativa ? "no-mapa" : "resumo"}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.3 }}
+              className="absolute inset-0 flex items-center justify-end"
+            >
+              {ativa ? (
+                <span className="flex items-center gap-1 text-[10px] font-medium text-primary">
+                  <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-primary" />
+                  No mapa
+                </span>
+              ) : (
+                <span className="whitespace-nowrap text-xs text-muted-foreground">{resumo}</span>
+              )}
+            </motion.span>
+          </AnimatePresence>
+        </div>
+      </div>
+      <Recolhe aberto={ativa}>
+        <div className="pt-2">
+          <Frase frase={frase} apoio={apoio} />
+          {detalhe}
+        </div>
+      </Recolhe>
+      {ativa && !reduzir && (
+        <motion.span
+          aria-hidden
+          className="absolute bottom-0 left-0 h-0.5 w-full origin-left bg-primary"
+          initial={{ scaleX: 0 }}
+          animate={{ scaleX: 1 }}
+          transition={{ duration: duracaoMs / 1000, ease: "linear" }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** o detalhe do imóvel aberto: o mês à esquerda e os anos à direita, lado a lado (o que acontece agora e se é de costume) */
+function MesEAnos({ mes, rotuloMes, anos, rotuloAnos, cor, textoAno }: {
+  mes: React.ReactNode
+  rotuloMes: string
+  anos: AnoDoHistorico[]
+  rotuloAnos: string
+  cor: string
+  textoAno: (v: number) => string
+}) {
+  return (
+    <div className="flex items-end gap-4 pt-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-[10px] leading-none text-muted-foreground">{rotuloMes}</p>
+        <div className="mt-1.5">{mes}</div>
+      </div>
+      <div className="w-28 flex-none">
+        <p className="text-[10px] leading-none text-muted-foreground">{rotuloAnos}</p>
+        <div className="mt-1.5">
+          <Barras cor={cor} altura={18} itens={anos.map((a) => ({ rotulo: String(a.ano), valor: a.valor, texto: textoAno(a.valor), destaque: a.atual }))} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** o número grande do cartão do mês; o zero fica cinza, como no placar da abertura (o número que aparece é o que pede atenção) */
+function NumeroDoMes({ valor, zero, legenda }: { valor: string; zero: boolean; legenda: string }) {
+  return (
+    <div className="flex-none">
+      <p className={`font-mono text-4xl font-medium tabular-nums leading-none tracking-tight ${zero ? "text-muted-foreground" : ""}`}>{valor}</p>
+      <p className="mt-1.5 text-sm text-muted-foreground">{legenda}</p>
+    </div>
+  )
+}
+
+/** a lista "Onde…" de uma cena por imóvel: os imóveis da volta, na ordem do mapa, e o que não coube numa linha embaixo */
+function ListaDeImoveis({ titulo, icone, vazio, linhas, rodape }: {
+  titulo: string
+  icone: LucideIcon
+  vazio: { frase: string; apoio: string }
+  linhas: React.ReactNode[]
+  rodape: string[]
+}) {
+  return (
+    <Cartao titulo={titulo} icone={icone} ordem={1} compacto>
+      {linhas.length === 0 ? (
+        <Frase frase={vazio.frase} apoio={vazio.apoio} />
+      ) : (
+        <>
+          <div className="-mx-3 -mb-1 space-y-1.5">{linhas}</div>
+          {rodape.length > 0 && <p className="mt-3 text-xs text-muted-foreground">{rodape.join(" · ")}</p>}
+        </>
+      )}
+    </Cartao>
+  )
+}
+
+/** os imóveis da volta, na ordem dos passos da cena (é a ordem do mapa e do número dele no mapa) */
+function naOrdemDosPassos<T extends { imovel: { cod: string } }>(cena: Cena, lista: T[]): T[] {
+  return (cena.passos ?? []).slice(1).flatMap((p) => lista.filter((g) => g.imovel.cod === p.imovel))
+}
+
+const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`
+const hectares = (v: number) => `${num(v)} ${v === 1 ? "hectare" : "hectares"}`
+
+/**
+ * Os focos dos últimos 30 dias, por imóvel rural (pedido: "na sidebar a lista de focos organizados por propriedades; pra cada uma
+ * damos um zoom na propriedade, com nome e histórico de focos"). Primeiro a visão do mês (o mapa enquadra todos os focos e os
+ * imóveis); depois o mapa aproxima um imóvel de cada vez e a linha dele acende e abre aqui. O que não coube na volta e os focos
+ * fora de imóvel ficam ditos numa linha embaixo.
+ */
+function CenaFocos({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; hoje: Date; passo: number }) {
   const c = contarFocos(dados.focos, hoje)
   const e = estadoFocos(dados.focos, hoje)
-  const porDia = Array.from({ length: 30 }, (_, i) => format(subDays(hoje, 29 - i), "yyyy-MM-dd")).map(
-    (d) => dados.focos.filter((f) => f.data === d).length,
-  )
-  const comCar = dados.focos.filter((f) => f.codImovel && differenceInCalendarDays(hoje, dia(f.data)) <= 7).length
+  const porImovel = focosPorImovel(dados.focos, dados.imoveis ?? [], hoje)
+  const daVez = naOrdemDosPassos(cena, porImovel.imoveis)
+  const resto = porImovel.imoveis.filter((g) => !daVez.includes(g))
+  const restoFocos = resto.reduce((s, g) => s + g.focos, 0)
+  const apoio = c.desdeOntem > 0 ? `${c.desdeOntem} desde ontem` : c.ultimo ? `O último ${quando(c.ultimo, hoje)}` : "Nenhum foco de calor no município"
+  const rodape = [
+    resto.length ? `Mais ${plural(resto.length, "imóvel", "imóveis")}, com ${plural(restoFocos, "foco", "focos")}` : null,
+    porImovel.fora ? `${plural(porImovel.fora, "foco", "focos")} fora de imóvel rural` : null,
+  ].filter((x): x is string => x != null)
   return (
     <>
-      <Cartao titulo="Focos de calor" icone={Flame} tom={e.tom} ordem={0}>
-        <Numero valor={String(c.semana)} legenda={c.semana === 1 ? "foco nos últimos 7 dias" : "focos nos últimos 7 dias"} />
-        {e.apoio && <p className="mt-0.5 text-xs text-muted-foreground">{e.apoio}</p>}
+      <Cartao titulo="Focos de calor nos últimos 30 dias" icone={Flame} tom={e.tom} ordem={0}>
+        <div className="flex items-end gap-5">
+          <NumeroDoMes valor={String(c.mes)} zero={c.mes === 0} legenda={c.mes === 1 ? "foco" : "focos"} />
+          <div className="min-w-0 flex-1">
+            <SerieDias valores={focosPorDia(dados.focos, hoje)} cor="var(--color-crit)" fina />
+            <PontasDosDias />
+          </div>
+        </div>
+        {apoio && <p className="mt-2 text-xs text-muted-foreground">{apoio}</p>}
       </Cartao>
-      <Cartao titulo="Últimos 30 dias" icone={Flame} ordem={1}>
-        <SerieDias valores={porDia} cor="var(--color-crit)" />
-        <p className="mt-2 text-xs text-muted-foreground">
-          <span className="font-mono tabular-nums">{c.mes}</span> {c.mes === 1 ? "foco" : "focos"} no mês, um traço por dia
-        </p>
-      </Cartao>
-      {comCar > 0 && (
-        <Cartao titulo="Onde caíram" icone={Flame} ordem={2}>
-          <Frase frase={`${comCar} ${comCar === 1 ? "foco caiu" : "focos caíram"} dentro de imóvel rural`} apoio="Imóveis do Cadastro Ambiental Rural" />
-        </Cartao>
+      {/* sem foco no mês não há onde: a cena fica só com o zero */}
+      {c.mes > 0 && (
+        <ListaDeImoveis
+          titulo="Onde caíram"
+          icone={Flame}
+          vazio={{ frase: "Nenhum caiu em imóvel rural", apoio: "Fora dos imóveis do Cadastro Ambiental Rural" }}
+          rodape={rodape}
+          linhas={daVez.map((g, i) => {
+            const { frase, apoio } = fraseDoImovel(g, hoje)
+            return (
+              <LinhaImovel
+                key={g.imovel.cod}
+                numero={i + 1}
+                nome={nomeDoImovel(g.imovel)}
+                resumo={<><span className="font-mono tabular-nums">{g.focos}</span> {g.focos === 1 ? "foco" : "focos"}</>}
+                larguraResumo="w-16"
+                ativa={passo === i + 1}
+                duracaoMs={(cena.passos?.[i + 1]?.segundos ?? 0) * 1000}
+                frase={frase}
+                apoio={apoio}
+                detalhe={
+                  <MesEAnos
+                    rotuloMes="Últimos 30 dias"
+                    mes={<><SerieDias valores={g.porDia} cor="var(--color-crit)" fina /><PontasDosDias /></>}
+                    rotuloAnos="Por ano"
+                    anos={historicoDeFocos(g.imovel, dados.focosDesde ?? null, hoje)}
+                    cor="var(--color-crit)"
+                    textoAno={String}
+                  />
+                }
+              />
+            )
+          })}
+        />
       )}
     </>
   )
 }
 
-function CenaDesmatamento({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
+/**
+ * O desmatamento dos últimos 30 dias, por imóvel rural (pedido: "vamos fazer o mesmo pra desmatamento dos últimos 30 dias"): o
+ * mesmo desenho da cena dos focos. O imóvel aberto lista os alertas do mês que caíram nele (os hectares de dentro dele e quando) e
+ * os hectares desmatados nele em cada ano.
+ */
+function CenaDesmatamento({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; hoje: Date; passo: number }) {
   const e = estadoDesmatamento(dados.alertas, hoje)
   const total = e.recentes.reduce((s, a) => s + a.ha, 0)
-  const lista = [...e.recentes].sort((a, b) => b.ha - a.ha).slice(0, 4)
-  const max = Math.max(...lista.map((a) => a.ha), 1)
+  const ultimo = e.recentes.reduce<string | null>((u, a) => (!u || a.data > u ? a.data : u), null)
+  const porImovel = alertasPorImovel(dados.alertas, dados.imoveis ?? [], hoje)
+  const daVez = naOrdemDosPassos(cena, porImovel.imoveis)
+  const resto = porImovel.imoveis.filter((g) => !daVez.includes(g))
+  const restoHa = resto.reduce((s, g) => s + g.ha, 0)
+  const apoio = ultimo
+    ? `${plural(e.recentes.length, "alerta", "alertas")}, o último ${quando(ultimo, hoje)}`
+    : e.apoio ?? "Nenhum alerta de desmatamento no município"
+  const rodape = [
+    resto.length ? `Mais ${plural(resto.length, "imóvel", "imóveis")}, com ${hectares(restoHa)}` : null,
+    porImovel.fora.alertas ? `${plural(porImovel.fora.alertas, "alerta", "alertas")} fora de imóvel rural, com ${hectares(porImovel.fora.ha)}` : null,
+  ].filter((x): x is string => x != null)
   return (
     <>
-      <Cartao titulo="Desmatamento no último mês" icone={TreePine} tom={e.tom} ordem={0}>
-        <Numero valor={num(total)} unidade="hectares" legenda={`em ${e.recentes.length} ${e.recentes.length === 1 ? "alerta" : "alertas"}`} />
+      <Cartao titulo="Desmatamento nos últimos 30 dias" icone={TreePine} tom={e.tom} ordem={0}>
+        <NumeroDoMes valor={num(total)} zero={e.recentes.length === 0} legenda="hectares" />
+        {apoio && <p className="mt-2 text-xs text-muted-foreground">{apoio}</p>}
+        {/* o exemplo do ambiente de teste é dito na tela: ninguém confunde com alerta de verdade */}
+        {(dados.alertasDeExemplo?.length ?? 0) > 0 && (
+          <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span aria-hidden className="h-1.5 w-1.5 flex-none rounded-full" style={{ background: TOM_COR.atencao }} />
+            Alerta de exemplo: só no ambiente de teste
+          </p>
+        )}
       </Cartao>
-      <Cartao titulo="Maiores alertas" icone={TreePine} ordem={1}>
-        <ul className="space-y-3">
-          {lista.map((a) => (
-            <li key={a.id}>
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="font-mono text-sm tabular-nums">{num(a.ha)} hectares</span>
-                <span className="text-xs text-muted-foreground">Detectado {quando(a.data, hoje)}</span>
-              </div>
-              <div className="mt-1 h-1.5 rounded-full bg-muted">
-                <div className="h-full rounded-full" style={{ width: `${(a.ha / max) * 100}%`, background: "var(--color-warn)" }} />
-              </div>
-            </li>
-          ))}
-        </ul>
-      </Cartao>
+      {/* sem alerta no mês não há onde: a cena fica só com o zero */}
+      {e.recentes.length > 0 && (
+        <ListaDeImoveis
+          titulo="Onde foi"
+          icone={TreePine}
+          vazio={{ frase: "Nenhum alerta em imóvel rural", apoio: "Fora dos imóveis do Cadastro Ambiental Rural" }}
+          rodape={rodape}
+          linhas={daVez.map((g, i) => {
+            const { frase, apoio } = fraseDoDesmate(g, hoje)
+            return (
+              <LinhaImovel
+                key={g.imovel.cod}
+                numero={i + 1}
+                nome={nomeDoImovel(g.imovel)}
+                resumo={<><span className="font-mono tabular-nums">{num(g.ha)}</span> {g.ha === 1 ? "hectare" : "hectares"}</>}
+                larguraResumo="w-24"
+                ativa={passo === i + 1}
+                duracaoMs={(cena.passos?.[i + 1]?.segundos ?? 0) * 1000}
+                frase={frase}
+                apoio={apoio}
+                detalhe={
+                  <MesEAnos
+                    rotuloMes="Alertas do mês"
+                    mes={
+                      <ul className="space-y-1 text-xs">
+                        {g.alertas.slice(0, 3).map((a) => (
+                          <li key={a.id} className="flex items-baseline justify-between gap-2">
+                            <span className="font-mono tabular-nums">{hectares(a.ha)}</span>
+                            <span className="truncate text-muted-foreground">{quando(a.data, hoje)}</span>
+                          </li>
+                        ))}
+                        {g.alertas.length > 3 && <li className="text-muted-foreground">e mais {g.alertas.length - 3}</li>}
+                      </ul>
+                    }
+                    rotuloAnos="Hectares por ano"
+                    anos={historicoDeDesmate(g.imovel, dados.desmatamentoDesde ?? null, hoje)}
+                    cor="var(--color-warn)"
+                    textoAno={(v) => num(v)}
+                  />
+                }
+              />
+            )
+          })}
+        />
+      )}
     </>
   )
 }
@@ -744,12 +986,12 @@ function CenaRios({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
   )
 }
 
-export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "hora" }: { cena: Cena; dados: DadosTela; hoje: Date; satelite?: SateliteDaCena; fase?: FaseChuva }) {
+export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "hora", passo = 0 }: { cena: Cena; dados: DadosTela; hoje: Date; satelite?: SateliteDaCena; fase?: FaseChuva; passo?: number }) {
   switch (cena.id) {
     case "abertura": return <CenaAbertura dados={dados} hoje={hoje} />
     case "tempo": return <CenaTempo dados={dados} hoje={hoje} satelite={satelite} fase={fase} duracaoMs={cena.segundos * 1000} />
-    case "focos": return <CenaFocos dados={dados} hoje={hoje} />
-    case "desmatamento": return <CenaDesmatamento dados={dados} hoje={hoje} />
+    case "focos": return <CenaFocos cena={cena} dados={dados} hoje={hoje} passo={passo} />
+    case "desmatamento": return <CenaDesmatamento cena={cena} dados={dados} hoje={hoje} passo={passo} />
     case "rios": return <CenaRios dados={dados} hoje={hoje} />
   }
 }

@@ -1,7 +1,7 @@
 import { db } from '@/db'
 import { sql } from 'drizzle-orm'
 import type { Geometry } from 'geojson'
-import type { AlertaTela, Bbox, ClasseUnidade, EstacaoClima, EstacaoTela, FocoTela, NuvensTela, UnidadeTela } from '@/lib/tela/boletim'
+import type { AlertaTela, Bbox, ClasseUnidade, EstacaoClima, EstacaoTela, FocoTela, ImovelTela, NuvensTela, UnidadeTela } from '@/lib/tela/boletim'
 
 // O que a tela (TV) precisa, numa leitura só. A tela mostra o MUNICÍPIO, não a região inteira: a região "Bonito e Rio da Prata"
 // soma a bacia do Rio da Prata, e a TV fica na sala do secretário de Bonito. A área é a camada da região com "município" e o nome
@@ -129,6 +129,130 @@ export async function lerFocosTela(regiaoId: number): Promise<FocoTela[]> {
   return r.rows
     .filter((f) => f.lat != null && f.lon != null && f.data)
     .map((f) => ({ lat: Number(f.lat), lon: Number(f.lon), data: f.data, hora: f.hora, codImovel: f.cod_imovel }))
+}
+
+/**
+ * Os imóveis rurais do CAR com foco ou com alerta de desmatamento nos últimos 30 dias (a mesma janela e os mesmos filtros de
+ * lerFocosTela e lerAlertasTela), cada um com o desenho, a caixa e o histórico dos três últimos anos.
+ * - O foco entra no imóvel pelo código que o firms-sync gravou nele (um imóvel só por foco, como no resto do Prisma); o histórico
+ *   dos focos conta pelo desenho, com o índice espacial dos focos.
+ * - O alerta não tem código de imóvel: entra pelo desenho, com os hectares de dentro do município que caem dentro do imóvel. O
+ *   histórico do desmatamento soma, por ano, os hectares dos alertas da região dentro do imóvel.
+ * O histórico conta só a parte do imóvel dentro do município; os alertas do mês já vêm recortados por ele (como em lerAlertasTela).
+ * Mais o dia do foco e do alerta mais antigos da região, para o histórico não mostrar como zero um ano de que não temos dado.
+ */
+export async function lerImoveisTela(
+  regiaoId: number,
+  /** alertas que entram como se fossem do mês, fora da janela (só o exemplo do ambiente de teste: app/api/tela/boletim) */
+  alertasExtras: number[] = [],
+): Promise<{ imoveis: ImovelTela[]; focosDesde: string | null; desmatamentoDesde: string | null }> {
+  const extras = alertasExtras.length ? sql`d.id IN (${sql.join(alertasExtras.map((id) => sql`${id}`), sql`, `)})` : sql`false`
+  const [r, desde] = await Promise.all([
+    db.execute<{
+      cod: string; nome: string | null; num_area: number | null; xmin: number; ymin: number; xmax: number; ymax: number
+      lon: number; lat: number; geometria: Geometry | null
+      focos_anos: { ano: number; focos: number }[] | null
+      alertas: { id: string; ha: number }[] | null
+      desmate_anos: { ano: number; ha: number }[] | null
+    }>(sql`
+      WITH a AS (SELECT ${areaLimpa(regiaoId)} AS g),
+      com_foco AS (
+        SELECT DISTINCT f.cod_imovel
+        FROM monitoramento.raw_firms f CROSS JOIN a
+        WHERE f.acq_date >= CURRENT_DATE - 31 AND f.cod_imovel IS NOT NULL
+          AND EXISTS (SELECT 1 FROM monitoramento.firms_regioes fr WHERE fr.firm_id = f.id AND fr.regiao_id = ${regiaoId})
+          AND ST_Intersects(f.geom, a.g)
+      ),
+      -- os alertas do mês, só o pedaço dentro do município (como lerAlertasTela)
+      alertas AS (
+        SELECT d.id, ST_CollectionExtract(ST_Intersection(ST_MakeValid(ST_Transform(d.geom, 4674)), a.g), 3) AS g
+        FROM monitoramento.desmatamento d CROSS JOIN a
+        WHERE (d.detectat >= to_char(CURRENT_DATE - 31, 'YYYY-MM-DD') OR ${extras})
+          AND d.geom IS NOT NULL
+          AND EXISTS (SELECT 1 FROM monitoramento.desmatamento_regioes dr WHERE dr.desmatamento_id = d.id AND dr.regiao_id = ${regiaoId})
+          AND ST_Intersects(ST_Transform(d.geom, 4674), a.g)
+      ),
+      com_alerta AS (
+        SELECT DISTINCT p.cod_imovel
+        FROM alertas al JOIN monitoramento.propriedades p ON ST_Intersects(p.geom, al.g)
+        WHERE p.cod_imovel IS NOT NULL AND NOT ST_IsEmpty(al.g)
+      ),
+      p AS (
+        -- o mesmo código pode vir em mais de uma linha (importações repetidas): fica a de maior área
+        SELECT DISTINCT ON (p.cod_imovel) p.cod_imovel, NULLIF(trim(p.nome), '') AS nome, p.num_area,
+          ST_CollectionExtract(ST_MakeValid(ST_Transform(p.geom, 4674)), 3) AS g
+        FROM monitoramento.propriedades p
+        JOIN (SELECT cod_imovel FROM com_foco UNION SELECT cod_imovel FROM com_alerta) c ON c.cod_imovel = p.cod_imovel
+        WHERE p.geom IS NOT NULL AND NOT ST_IsEmpty(p.geom)
+        ORDER BY p.cod_imovel, p.num_area DESC NULLS LAST
+      ),
+      -- a parte do imóvel dentro do município: o histórico conta só ela (o imóvel que atravessa a divisa não traz o desmatamento
+      -- nem os focos do vizinho; pedido: "somente os desmatamentos de Bonito, nenhum além deles")
+      pd AS (
+        SELECT p.*, ST_CollectionExtract(ST_Intersection(p.g, a.g), 3) AS dentro
+        FROM p CROSS JOIN a
+      )
+      SELECT p.cod_imovel AS cod, p.nome, p.num_area,
+        ST_XMin(p.g) AS xmin, ST_YMin(p.g) AS ymin, ST_XMax(p.g) AS xmax, ST_YMax(p.g) AS ymax,
+        ST_X(ST_PointOnSurface(p.g)) AS lon, ST_Y(ST_PointOnSurface(p.g)) AS lat,
+        ST_AsGeoJSON(ST_SimplifyPreserveTopology(p.g, 0.00005), 6)::json AS geometria,
+        (
+          SELECT json_agg(json_build_object('ano', x.ano, 'focos', x.n) ORDER BY x.ano)
+          FROM (
+            SELECT extract(year FROM r.acq_date)::int AS ano, count(*)::int AS n
+            FROM monitoramento.raw_firms r
+            WHERE r.acq_date >= make_date(extract(year FROM CURRENT_DATE)::int - 2, 1, 1)
+              AND ST_Intersects(r.geom, p.dentro)
+              AND EXISTS (SELECT 1 FROM monitoramento.firms_regioes fr WHERE fr.firm_id = r.id AND fr.regiao_id = ${regiaoId})
+            GROUP BY 1
+          ) x
+        ) AS focos_anos,
+        (
+          SELECT json_agg(json_build_object('id', x.id::text, 'ha', x.ha))
+          FROM (
+            SELECT al.id, ST_Area(ST_Intersection(al.g, p.g)::geography) / 10000 AS ha
+            FROM alertas al
+            WHERE NOT ST_IsEmpty(al.g) AND ST_Intersects(al.g, p.g)
+          ) x
+        ) AS alertas,
+        (
+          SELECT json_agg(json_build_object('ano', x.ano, 'ha', x.ha) ORDER BY x.ano)
+          FROM (
+            SELECT left(d.detectat, 4)::int AS ano,
+              sum(ST_Area(ST_Intersection(ST_MakeValid(ST_Transform(d.geom, 4674)), p.dentro)::geography)) / 10000 AS ha
+            FROM monitoramento.desmatamento d
+            WHERE d.detectat >= (extract(year FROM CURRENT_DATE)::int - 2)::text
+              AND d.geom IS NOT NULL
+              AND EXISTS (SELECT 1 FROM monitoramento.desmatamento_regioes dr WHERE dr.desmatamento_id = d.id AND dr.regiao_id = ${regiaoId})
+              AND ST_Intersects(ST_Transform(d.geom, 4674), p.dentro)
+            GROUP BY 1
+          ) x
+        ) AS desmate_anos
+      FROM pd p
+    `),
+    db.execute<{ focos: string | null; desmatamento: string | null }>(sql`
+      SELECT
+        (SELECT min(f.acq_date)::text FROM monitoramento.firms_regioes fr JOIN monitoramento.raw_firms f ON f.id = fr.firm_id
+          WHERE fr.regiao_id = ${regiaoId}) AS focos,
+        (SELECT left(min(d.detectat), 10) FROM monitoramento.desmatamento_regioes dr JOIN monitoramento.desmatamento d ON d.id = dr.desmatamento_id
+          WHERE dr.regiao_id = ${regiaoId}) AS desmatamento
+    `),
+  ])
+  return {
+    focosDesde: desde.rows[0]?.focos ?? null,
+    desmatamentoDesde: desde.rows[0]?.desmatamento ?? null,
+    imoveis: r.rows.map((i) => ({
+      cod: i.cod,
+      nome: i.nome,
+      areaHa: i.num_area == null ? null : Number(i.num_area),
+      bbox: [Number(i.xmin), Number(i.ymin), Number(i.xmax), Number(i.ymax)] as Bbox,
+      centro: [Number(i.lon), Number(i.lat)] as [number, number],
+      geometria: i.geometria,
+      focosPorAno: (i.focos_anos ?? []).map((a) => ({ ano: Number(a.ano), focos: Number(a.focos) })),
+      alertas: (i.alertas ?? []).map((a) => ({ id: String(a.id), ha: Number(a.ha) })),
+      desmatePorAno: (i.desmate_anos ?? []).map((a) => ({ ano: Number(a.ano), ha: Number(a.ha) })),
+    })),
+  }
 }
 
 export async function lerAlertasTela(regiaoId: number): Promise<AlertaTela[]> {

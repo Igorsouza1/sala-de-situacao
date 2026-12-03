@@ -34,6 +34,16 @@ export const OPACIDADE_UNIDADES = 0.42
 const OPACIDADE_NUVENS = 0.9
 /** a troca de uma imagem das nuvens para a outra: as duas se cruzam, nada pisca (DESIGN.md 8.1) */
 const TROCA_NUVENS_MS = 450
+/** os imóveis com foco entram e saem da cena dos focos devagar, e o da vez troca cruzando com o anterior */
+const TROCA_IMOVEIS_MS = 700
+/**
+ * o véu dos imóveis, na cor do assunto (vermelho do fogo, âmbar do desmatamento): diz "aqui aconteceu" sem esconder o satélite, bem
+ * mais leve que o alerta (0,65), para não ser confundido com ele; o da vez um pouco mais forte
+ */
+const VEU_IMOVEL = 0.12
+const VEU_IMOVEL_ATIVO = 0.2
+/** o mapa não aproxima até a rua; o imóvel pequeno pede mais perto que o município */
+const ZOOM_MAX = 13
 
 export interface Folga {
   top: number
@@ -87,6 +97,13 @@ const alertasFC = (alertas: AreaMapa[]): FeatureCollection => ({
   features: alertas.flatMap((a) => (a.geometria ? [{ type: "Feature" as const, properties: { recente: a.recente }, geometry: a.geometria }] : [])),
 })
 
+const imoveisFC = (imoveis: ImovelMapa[]): FeatureCollection => ({
+  type: "FeatureCollection",
+  features: imoveis.flatMap((i) =>
+    i.geometria ? [{ type: "Feature" as const, properties: { id: i.id, focos: i.focos, desmatamento: i.desmatamento }, geometry: i.geometria }] : [],
+  ),
+})
+
 const unidadesFC = (unidades: UnidadeTela[]): FeatureCollection => ({
   type: "FeatureCollection",
   features: unidades.map((u) => ({ type: "Feature", properties: { classe: u.classe }, geometry: u.geometria })),
@@ -108,6 +125,24 @@ export interface MapaTelaProps {
   folga: Folga
   /** as nuvens do satélite: uma imagem por horário, a `atual` aparece; fora da cena da chuva, nenhuma */
   nuvens?: NuvensMapa | null
+  /** os imóveis rurais com foco ou alerta: ficam no mapa, apagados; os do assunto da cena aparecem (`imoveisDe`) */
+  imoveis?: ImovelMapa[]
+  imoveisDe?: AssuntoImovel | null
+  /** o imóvel que a cena aproximou: o contorno dele acende */
+  imovelAtivo?: string | null
+  /** até onde o voo aproxima; sem ele, ZOOM_MAX */
+  zoomMax?: number
+}
+
+export type AssuntoImovel = "focos" | "desmatamento"
+
+export interface ImovelMapa {
+  id: string
+  geometria: Geometry | null
+  /** teve foco no mês (aparece na cena dos focos) */
+  focos: boolean
+  /** teve alerta de desmatamento no mês (aparece na cena do desmatamento) */
+  desmatamento: boolean
 }
 
 export interface NuvensMapa {
@@ -117,7 +152,7 @@ export interface NuvensMapa {
   visivel: boolean
 }
 
-export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens }: MapaTelaProps) {
+export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
@@ -125,8 +160,10 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
   const [carregado, setCarregado] = useState(false)
   const nuvensNoMapa = useRef(new Set<string>())
   // os dados mais novos: quando o estilo termina de carregar, desenha o que já chegou
-  const atuais = useRef({ focos, alertas, contorno, vizinhos, unidades })
-  atuais.current = { focos, alertas, contorno, vizinhos, unidades }
+  const atuais = useRef({ focos, alertas, contorno, vizinhos, unidades, imoveis })
+  atuais.current = { focos, alertas, contorno, vizinhos, unidades, imoveis }
+  // o contorno aceso fica em duas camadas que se revezam: a que sai apaga enquanto a que entra acende (nada pisca)
+  const aceso = useRef<{ camada: "a" | "b"; chave: string | null }>({ camada: "a", chave: null })
 
   const aplicar = (m: maplibregl.Map) => {
     const d = atuais.current
@@ -136,6 +173,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     if (d.contorno) fonte("contorno")?.setData(d.contorno)
     fonte("vizinhos")?.setData(d.vizinhos ?? vazio)
     fonte("unidades")?.setData(unidadesFC(d.unidades))
+    fonte("imoveis")?.setData(imoveisFC(d.imoveis))
   }
 
   useEffect(() => {
@@ -154,7 +192,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     mapa.current = m
     m.on("load", () => {
       const c = cores()
-      for (const id of ["unidades", "vizinhos", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
+      for (const id of ["unidades", "vizinhos", "imoveis", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
       // as unidades de conservação: fundo, embaixo de tudo, como se fossem do próprio mapa. Um tom por tipo: o parque na floresta,
       // os monumentos (a gruta e o rio) na água, as reservas particulares no verde mineral. Um fio branco bem fino em volta separa
       // a área do satélite e deixa ver as pequenas. Dizem onde a terra é protegida sem competir com o fogo e o desmatamento
@@ -177,25 +215,45 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
         layout: { "line-cap": "round" },
         paint: { "line-color": c.card, "line-width": 1.5, "line-opacity": 0.6, "line-dasharray": [3, 3] },
       })
+      // os imóveis rurais, cada assunto na sua cena: os de foco num véu vermelho leve, os de alerta num âmbar leve, os dois com fio
+      // branco, como as unidades de conservação, para dizer "este imóvel" sem competir com os focos e os alertas. O da vez ganha
+      // véu mais forte e fio grosso com sombra, que se revezam entre duas camadas (a e b) para o anterior apagar enquanto o novo
+      // acende. Começam apagados
+      const troca = { duration: TROCA_IMOVEIS_MS, delay: 0 }
+      for (const [assunto, cor] of [["focos", c.crit], ["desmatamento", c.warn]] as const) {
+        const deles: maplibregl.FilterSpecification = ["==", ["get", assunto], true]
+        m.addLayer({ id: `imoveis-${assunto}`, type: "fill", source: "imoveis", filter: deles, paint: { "fill-color": cor, "fill-opacity": 0, "fill-opacity-transition": troca } })
+        m.addLayer({ id: `imoveis-${assunto}-fio`, type: "line", source: "imoveis", filter: deles, paint: { "line-color": c.card, "line-width": 1.2, "line-opacity": 0, "line-opacity-transition": troca } })
+      }
+      for (const k of ["a", "b"] as const) {
+        const so: maplibregl.FilterSpecification = ["==", ["get", "id"], ""]
+        m.addLayer({ id: `imovel-${k}`, type: "fill", source: "imoveis", filter: so, paint: { "fill-color": c.crit, "fill-opacity": 0, "fill-opacity-transition": troca } })
+        m.addLayer({ id: `imovel-${k}-sombra`, type: "line", source: "imoveis", filter: so, paint: { "line-color": c.foreground, "line-width": 6, "line-blur": 3, "line-opacity": 0, "line-opacity-transition": troca } })
+        m.addLayer({ id: `imovel-${k}-fio`, type: "line", source: "imoveis", filter: so, paint: { "line-color": c.card, "line-width": 2.5, "line-opacity": 0, "line-opacity-transition": troca } })
+      }
       // contorno do município: fio branco com uma sombra escura por fora, para ser visto sobre o mato e sobre o campo, de longe
       m.addLayer({ id: "contorno-sombra", type: "line", source: "contorno", paint: { "line-color": c.foreground, "line-width": 7, "line-opacity": 0.35, "line-blur": 3 } })
       m.addLayer({ id: "contorno", type: "line", source: "contorno", paint: { "line-color": c.card, "line-width": 2.5 } })
       // alerta do último mês cheio; o do ano, claro (o mapa mostra tudo o que temos, a idade fica na intensidade)
       m.addLayer({ id: "alertas-fundo", type: "fill", source: "alertas", paint: { "fill-color": c.warn, "fill-opacity": ["case", recente, 0.65, 0.45] } })
       m.addLayer({ id: "alertas-borda", type: "line", source: "alertas", paint: { "line-color": c.foreground, "line-width": ["case", recente, 1.2, 1], "line-opacity": ["case", recente, 1, 0.7] } })
-      // o foco de desde ontem tem um halo para ser visto a três metros da TV; o do mês fica menor e mais claro
-      m.addLayer({ id: "focos-halo", type: "circle", source: "focos", filter: recente, paint: { "circle-radius": 14, "circle-color": c.crit, "circle-opacity": 0.25 } })
+      // o foco é leve mas visível (pedidos: "tá quase imperceptível", depois "ficou chamativo demais"): um ponto vermelho cheio com
+      // fio branco, que o separa do véu vermelho do imóvel e do mato. Só o de desde ontem ganha halo e é um pouco maior. Crescem um
+      // pouco com a aproximação, para não sumirem no imóvel de perto
+      const raio = (recenteR: number, mesR: number): maplibregl.ExpressionSpecification =>
+        ["interpolate", ["linear"], ["zoom"], 9, ["case", recente, recenteR, mesR], 15, ["case", recente, recenteR * 1.3, mesR * 1.3]]
+      m.addLayer({ id: "focos-halo", type: "circle", source: "focos", filter: recente, paint: { "circle-radius": raio(13, 13), "circle-color": c.crit, "circle-opacity": 0.2 } })
       m.addLayer({
         id: "focos",
         type: "circle",
         source: "focos",
         paint: {
-          "circle-radius": ["case", recente, 6, 4],
+          "circle-radius": raio(5.5, 4.5),
           "circle-color": c.crit,
-          "circle-opacity": ["case", recente, 1, 0.6],
+          "circle-opacity": ["case", recente, 1, 0.9],
           "circle-stroke-color": c.card,
-          "circle-stroke-width": ["case", recente, 2, 1],
-          "circle-stroke-opacity": ["case", recente, 1, 0.6],
+          "circle-stroke-width": 1.5,
+          "circle-stroke-opacity": 0.9,
         },
       })
       pronto.current = true
@@ -204,6 +262,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     })
     return () => {
       pronto.current = false
+      aceso.current = { camada: "a", chave: null }
       nuvensNoMapa.current.clear()
       setCarregado(false)
       m.remove()
@@ -216,14 +275,43 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
   useEffect(() => {
     if (mapa.current && pronto.current) aplicar(mapa.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focos, alertas, contorno, vizinhos, unidades])
+  }, [focos, alertas, contorno, vizinhos, unidades, imoveis])
+
+  // os imóveis aparecem e somem com a cena do assunto deles; o da vez acende no lugar do anterior
+  useEffect(() => {
+    const m = mapa.current
+    if (!m || !carregado || !pronto.current) return
+    for (const assunto of ["focos", "desmatamento"] as const) {
+      m.setPaintProperty(`imoveis-${assunto}`, "fill-opacity", imoveisDe === assunto ? VEU_IMOVEL : 0)
+      m.setPaintProperty(`imoveis-${assunto}-fio`, "line-opacity", imoveisDe === assunto ? 0.75 : 0)
+    }
+    const quer = imoveisDe && imovelAtivo ? imovelAtivo : null
+    const chave = quer ? `${imoveisDe}:${quer}` : null
+    if (chave === aceso.current.chave) return
+    const acender = (k: "a" | "b", sim: boolean) => {
+      m.setPaintProperty(`imovel-${k}`, "fill-opacity", sim ? VEU_IMOVEL_ATIVO : 0)
+      m.setPaintProperty(`imovel-${k}-sombra`, "line-opacity", sim ? 0.35 : 0)
+      m.setPaintProperty(`imovel-${k}-fio`, "line-opacity", sim ? 1 : 0)
+    }
+    const sai = aceso.current.camada
+    const entra = sai === "a" ? "b" : "a"
+    acender(sai, false)
+    if (quer) {
+      const so: maplibregl.FilterSpecification = ["==", ["get", "id"], quer]
+      for (const id of [`imovel-${entra}`, `imovel-${entra}-sombra`, `imovel-${entra}-fio`]) m.setFilter(id, so)
+      // o véu aceso na cor do assunto (a camada está apagada: a cor troca sem ser vista)
+      m.setPaintProperty(`imovel-${entra}`, "fill-color", `rgb(${rgbDoToken(imoveisDe === "desmatamento" ? "--color-warn" : "--color-crit").join(", ")})`)
+      acender(entra, true)
+    }
+    aceso.current = { camada: entra, chave }
+  }, [carregado, imoveisDe, imovelAtivo])
 
   // as nuvens: cada horário é uma imagem no mapa, acima do satélite e das unidades de conservação e abaixo dos limites, do
   // desmatamento e dos focos (a nuvem não esconde o que a tela conta). Entram e saem conforme as duas horas andam
   const chaveNuvens = nuvens?.quadros.map((q) => q.id).join("|") ?? ""
   useEffect(() => {
     const m = mapa.current
-    if (!m || !carregado) return
+    if (!m || !carregado || !pronto.current) return
     const querem = new Set(nuvens?.quadros.map((q) => q.id) ?? [])
     for (const id of [...nuvensNoMapa.current]) {
       if (querem.has(id)) continue
@@ -255,7 +343,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
 
   useEffect(() => {
     const m = mapa.current
-    if (!m || !carregado || !nuvens) return
+    if (!m || !carregado || !pronto.current || !nuvens) return
     nuvens.quadros.forEach((q, i) => {
       if (!nuvensNoMapa.current.has(q.id)) return
       m.setPaintProperty(`nuvem-${q.id}`, "raster-opacity", nuvens.visivel && i === nuvens.atual ? OPACIDADE_NUVENS : 0)
@@ -284,9 +372,9 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     const m = mapa.current
     if (!m) return
     const reduzir = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    m.fitBounds(enquadrar, { padding: folga, duration: reduzir ? 0 : VOO_MS, maxZoom: 13, essential: true })
+    m.fitBounds(enquadrar, { padding: folga, duration: reduzir ? 0 : VOO_MS, maxZoom: zoomMax, essential: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enquadrar, chaveFolga])
+  }, [enquadrar, chaveFolga, zoomMax])
 
   // o MapLibre põe `position: relative` no próprio contêiner: o posicionamento fica numa caixa por fora
   return (

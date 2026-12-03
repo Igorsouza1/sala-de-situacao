@@ -7,6 +7,15 @@ import {
   vaiChover,
   type HoraPrevisao,
   contarFocos,
+  focosPorDia,
+  focosPorImovel,
+  fraseDoImovel,
+  historicoDeFocos,
+  historicoDeDesmate,
+  alertasPorImovel,
+  fraseDoDesmate,
+  nomeDoImovel,
+  type ImovelTela,
   desatualizado,
   diaDaPrevisao,
   estadoDesmatamento,
@@ -36,6 +45,9 @@ const base = (extra: Partial<DadosTela> = {}): DadosTela => ({
   regiao: { id: 1, nome: "Bonito", uf: "MS", brasaoUrl: null, bbox: BBOX, centro: [-56.5, -21], contorno: null, vizinhos: null, unidades: [] },
   nuvens: null,
   focos: [],
+  imoveis: [],
+  focosDesde: null,
+  desmatamentoDesde: null,
   alertas: [],
   estacoes: [],
   clima: [],
@@ -105,6 +117,125 @@ describe("focos de calor", () => {
   })
 })
 
+describe("focos por imóvel rural", () => {
+  const imovel = (cod: string, extra: Partial<ImovelTela> = {}): ImovelTela => ({
+    cod, nome: null, areaHa: 1240, bbox: [-56.6, -21.1, -56.5, -21], centro: [-56.55, -21.05], geometria: null,
+    focosPorAno: [], alertas: [], desmatePorAno: [], ...extra,
+  })
+
+  it("agrupa os 30 dias por imóvel: mais focos primeiro, no empate o mais novo; conta os de fora", () => {
+    const focos = [
+      foco("2026-12-01", "A"), foco("2026-11-20", "A"),
+      foco("2026-12-02", "B"), foco("2026-12-03", "C"), foco("2026-11-28", "C"),
+      foco("2026-12-03"), foco("2026-10-01", "B"), foco("2026-12-01", "SEM-DESENHO"),
+    ]
+    const r = focosPorImovel(focos, [imovel("A"), imovel("B"), imovel("C")], HOJE)
+    expect(r.imoveis.map((g) => [g.imovel.cod, g.focos, g.ultimo])).toEqual([["C", 2, "2026-12-03"], ["A", 2, "2026-12-01"], ["B", 1, "2026-12-02"]])
+    expect(r.fora).toBe(1)
+    expect(r.imoveis[0].porDia).toHaveLength(31)
+    expect(r.imoveis[0].porDia[30]).toBe(1)
+  })
+
+  it("o dia de 30 dias atrás é o primeiro traço; hoje, o último", () => {
+    const d = focosPorDia([foco("2026-11-03"), foco("2026-12-03"), foco("2026-12-03")], HOJE)
+    expect([d[0], d[30]]).toEqual([1, 2])
+  })
+
+  it("o nome é o dado ao imóvel, senão o tamanho; nunca o código do CAR", () => {
+    expect(nomeDoImovel(imovel("MS-1", { nome: "Fazenda Boa Vista" }))).toBe("Fazenda Boa Vista")
+    expect(nomeDoImovel(imovel("MS-1"))).toBe("Imóvel de 1.240 hectares")
+    expect(nomeDoImovel(imovel("MS-1", { areaHa: null }))).toBe("Imóvel rural sem nome")
+  })
+
+  it("a frase diz quantos e quando foi o último; o tamanho vai embaixo só se o nome não disse", () => {
+    const g = (n: number, nome: string | null) => ({ imovel: imovel("A", { nome }), focos: n, ultimo: "2026-12-01", porDia: [] })
+    expect(fraseDoImovel(g(3, "Fazenda Boa Vista"), HOJE)).toEqual({ frase: "3 focos de calor, o último há 2 dias", apoio: "Imóvel de 1.240 hectares" })
+    expect(fraseDoImovel(g(1, null), HOJE)).toEqual({ frase: "1 foco de calor, há 2 dias", apoio: null })
+  })
+
+  it("o histórico mostra os três últimos anos, sem começar antes do primeiro foco que temos", () => {
+    const i = imovel("A", { focosPorAno: [{ ano: 2024, focos: 12 }, { ano: 2026, focos: 5 }] })
+    expect(historicoDeFocos(i, "2020-01-01", HOJE)).toEqual([
+      { ano: 2024, valor: 12, atual: false }, { ano: 2025, valor: 0, atual: false }, { ano: 2026, valor: 5, atual: true },
+    ])
+    expect(historicoDeFocos(i, "2025-08-10", HOJE).map((a) => a.ano)).toEqual([2025, 2026])
+    // dado só deste ano: uma barra, a deste ano
+    expect(historicoDeFocos(i, "2026-03-01", HOJE).map((a) => a.ano)).toEqual([2026])
+  })
+
+  it("a cena dos focos: a visão dos 30 dias e depois até 4 imóveis, um de cada vez, somando o tempo", () => {
+    const cods = ["A", "B", "C", "D", "E"]
+    const focos = cods.flatMap((c, k) => Array.from({ length: 5 - k }, () => foco("2026-12-01", c)))
+    const b = montarBoletim(base({ focos, imoveis: cods.map((c) => imovel(c)) }), HOJE)
+    const cena = b.cenas.find((c) => c.id === "focos")!
+    expect(cena.passos?.map((p) => p.imovel)).toEqual([null, "A", "B", "C", "D"])
+    expect(cena.segundos).toBe(8 + 4 * 9)
+    expect(cena.passos?.[0].enquadrar).toEqual(cena.enquadrar)
+    // o imóvel inteiro, com folga em volta
+    const [x0, y0, x1, y1] = cena.passos![1].enquadrar
+    expect(x0).toBeLessThan(-56.6)
+    expect(y1).toBeGreaterThan(-21)
+    expect(x1 - x0).toBeLessThan(0.2)
+  })
+
+  it("sem foco em imóvel, a cena fica numa vez só, como antes", () => {
+    const b = montarBoletim(base({ focos: [foco("2026-12-01")] }), HOJE)
+    const cena = b.cenas.find((c) => c.id === "focos")!
+    expect(cena.passos).toBeUndefined()
+    expect(cena.segundos).toBe(15)
+  })
+})
+
+describe("desmatamento por imóvel rural", () => {
+  const alerta = (id: string, data: string, ha: number): AlertaTela => ({ id, ha, data, centro: [-56.5, -21], geometria: null })
+  const imovel = (cod: string, alertas: { id: string; ha: number }[], extra: Partial<ImovelTela> = {}): ImovelTela => ({
+    cod, nome: null, areaHa: 800, bbox: [-56.6, -21.1, -56.5, -21], centro: [-56.55, -21.05], geometria: null,
+    focosPorAno: [], alertas, desmatePorAno: [], ...extra,
+  })
+
+  it("agrupa os alertas do mês pelo pedaço dentro de cada imóvel: mais hectares primeiro; conta os de fora", () => {
+    const alertas = [alerta("1", "2026-11-25", 10), alerta("2", "2026-12-01", 3), alerta("3", "2026-11-20", 4), alerta("4", "2026-06-01", 50)]
+    const imoveis = [
+      imovel("A", [{ id: "2", ha: 3 }]),
+      // o alerta 1 na divisa: 6 hectares em B, 4 em C
+      imovel("B", [{ id: "1", ha: 6 }]),
+      imovel("C", [{ id: "1", ha: 4 }, { id: "4", ha: 50 }]),
+      // só o fio da divisa: não conta
+      imovel("D", [{ id: "2", ha: 0.01 }]),
+    ]
+    const r = alertasPorImovel(alertas, imoveis, HOJE)
+    expect(r.imoveis.map((g) => [g.imovel.cod, g.ha, g.ultimo])).toEqual([["B", 6, "2026-11-25"], ["C", 4, "2026-11-25"], ["A", 3, "2026-12-01"]])
+    expect(r.fora).toEqual({ alertas: 1, ha: 4 })
+  })
+
+  it("a frase diz quantos hectares e quando; com mais de um alerta, quantos", () => {
+    const g = (n: number) => ({
+      imovel: imovel("A", [], { nome: "Fazenda Boa Vista" }),
+      alertas: Array.from({ length: n }, (_, k) => ({ id: String(k), ha: 2, data: "2026-12-01" })),
+      ha: 2 * n,
+      ultimo: "2026-12-01",
+    })
+    expect(fraseDoDesmate(g(1), HOJE)).toEqual({ frase: "2 hectares desmatados, há 2 dias", apoio: "Imóvel de 800 hectares" })
+    expect(fraseDoDesmate(g(3), HOJE).frase).toBe("6 hectares em 3 alertas, o último há 2 dias")
+  })
+
+  it("o histórico soma os hectares de cada ano, sem começar antes do primeiro alerta que temos", () => {
+    const i = imovel("A", [], { desmatePorAno: [{ ano: 2025, ha: 7.5 }] })
+    expect(historicoDeDesmate(i, "2019-01-01", HOJE).map((a) => [a.ano, a.valor])).toEqual([[2024, 0], [2025, 7.5], [2026, 0]])
+  })
+
+  it("a cena do desmatamento anda como a dos focos: a visão do mês e um imóvel de cada vez", () => {
+    const b = montarBoletim(base({
+      alertas: [alerta("1", "2026-11-25", 10), alerta("2", "2026-12-01", 3)],
+      imoveis: [imovel("A", [{ id: "2", ha: 3 }]), imovel("B", [{ id: "1", ha: 9 }])],
+    }), HOJE)
+    const cena = b.cenas.find((c) => c.id === "desmatamento")!
+    expect(cena.passos?.map((p) => p.imovel)).toEqual([null, "B", "A"])
+    expect(cena.segundos).toBe(8 + 2 * 9)
+    expect(cena.tom).toBe("atencao")
+  })
+})
+
 describe("desmatamento", () => {
   const alerta = (data: string, ha: number) => ({ id: data, ha, data, centro: [-56.5, -21] as [number, number], geometria: null })
 
@@ -133,20 +264,23 @@ describe("montarBoletim", () => {
     expect(b.cenas[0]).toMatchObject({ id: "abertura", titulo: "Bonito agora", enquadrar: BBOX })
   })
 
-  it("assunto sem novidade não vira cena, só linha da abertura; a chuva vale o ano inteiro", () => {
+  it("assunto sem novidade não vira cena, só linha da abertura; a chuva, os focos e o desmatamento valem o ano inteiro", () => {
     const b = montarBoletim(base(), HOJE)
-    expect(b.cenas.map((c) => c.id)).toEqual(["abertura", "tempo"])
-    expect(b.cenas[1].segundos).toBe(32)
+    expect(b.cenas.map((c) => c.id)).toEqual(["abertura", "tempo", "desmatamento", "focos"])
+    expect(b.cenas.find((c) => c.id === "tempo")?.segundos).toBe(32)
+    // sem foco nem alerta no mês, as duas cenas são curtas e enquadram o município
+    expect(b.cenas.find((c) => c.id === "focos")).toMatchObject({ tom: "ok", segundos: 8, enquadrar: BBOX })
+    expect(b.cenas.find((c) => c.id === "desmatamento")).toMatchObject({ tom: "ok", segundos: 8, enquadrar: BBOX })
     expect(b.manchetes.map((m) => m.assunto)).toEqual(["focos", "desmatamento"])
   })
 
-  it("o mais grave vai primeiro e o mapa enquadra os focos", () => {
+  it("a ordem é fixa, mesmo com foco grave: agora, chuva, desmatamento, focos; o mapa enquadra os focos", () => {
     const b = montarBoletim(base({
       focos: [foco("2026-12-03", "MS-123")],
       previsao: { chuva24h: 0, dias: [{ data: "2026-12-04", chuvaMm: 0, probabilidade: 0, tMax: 34, tMin: 23 }], horas: [] },
     }), HOJE)
-    expect(b.cenas.map((c) => c.id)).toEqual(["abertura", "focos", "tempo"])
-    const focos = b.cenas[1]
+    expect(b.cenas.map((c) => c.id)).toEqual(["abertura", "tempo", "desmatamento", "focos"])
+    const focos = b.cenas[3]
     expect(focos.enquadrar).toEqual([-56.54, -21.04, -56.46, -20.96])
     expect(focos.linhas.map((l) => l.frase)).toContain("1 foco caiu dentro de imóvel rural do CAR")
     expect(b.cenas[0].tom).toBe("crit")

@@ -1,8 +1,8 @@
 import { apiError, apiSuccess } from '@/lib/api/responses'
 import { resolveEnvironmentalReadScope } from '@/lib/api/environmental-read-scope'
-import { lerAlertasTela, lerAreaTela, lerClimaTela, lerEstacoesTela, lerFocosTela, lerNuvensTela, lerUnidadesTela, lerVizinhosTela } from '@/lib/repositories/telaRepository'
+import { lerAlertasTela, lerAreaTela, lerClimaTela, lerEstacoesTela, lerFocosTela, lerImoveisTela, lerNuvensTela, lerUnidadesTela, lerVizinhosTela } from '@/lib/repositories/telaRepository'
 import { buscarPrevisao } from '@/lib/tela/previsao'
-import type { DadosTela, EstacaoClima, NuvensTela, PrevisaoTela, UnidadeTela } from '@/lib/tela/boletim'
+import { alertaDoMes, type DadosTela, EstacaoClima, NuvensTela, PrevisaoTela, UnidadeTela } from '@/lib/tela/boletim'
 
 // GET /api/tela/boletim?regiao_id=N — tudo o que a tela (TV) mostra, numa resposta só: só a área do município da região. A TV monta as frases e as cenas
 // com a mesma regra pura (lib/tela/boletim.ts), para o "há 3 dias" andar com o relógio entre uma busca e outra.
@@ -19,8 +19,13 @@ export async function GET(request: Request) {
     const regiao = await lerAreaTela(regiaoId)
     if (!regiao) return apiError('Região não encontrada.', 404)
 
-    const [focos, alertas, estacoes, previsao, clima, nuvens, vizinhos, unidades] = await Promise.all([
+    let [focos, imoveis, alertas, estacoes, previsao, clima, nuvens, vizinhos, unidades] = await Promise.all([
       lerFocosTela(regiaoId),
+      // os imóveis completam as cenas dos focos e do desmatamento: com erro, elas mostram o que aconteceu sem eles e o resto vai
+      lerImoveisTela(regiaoId).catch((error): { imoveis: []; focosDesde: null; desmatamentoDesde: null } => {
+        console.error('Imóveis com focos e alertas indisponíveis:', error)
+        return { imoveis: [], focosDesde: null, desmatamentoDesde: null }
+      }),
       lerAlertasTela(regiaoId),
       lerEstacoesTela(regiaoId, regiao.organizationId),
       buscarPrevisao(regiao.centro[0], regiao.centro[1]).catch((error): PrevisaoTela | null => {
@@ -48,10 +53,27 @@ export async function GET(request: Request) {
       }),
     ])
 
+    // Só fora de produção (pedido: "em ambiente de teste coloca um aí só pra ver, que não funcione em produção"): sem alerta de
+    // desmatamento no mês, o mais recente entra como se fosse de 3 dias atrás, com os imóveis que ele pega, para ver a cena montada.
+    // A tela diz que é exemplo. Em produção (inclusive nas prévias da Vercel, que rodam como produção) nada disso acontece.
+    let alertasDeExemplo: string[] | undefined
+    const hoje = new Date()
+    if (process.env.NODE_ENV !== 'production' && alertas.length > 0 && !alertas.some((a) => alertaDoMes(a, hoje))) {
+      const maisNovo = alertas.reduce((m, a) => (a.data > m.data ? a : m))
+      const data = new Date(hoje.getTime() - 3 * 86_400_000).toISOString().slice(0, 10)
+      alertas = alertas.map((a) => (a === maisNovo ? { ...a, data } : a))
+      imoveis = await lerImoveisTela(regiaoId, [Number(maisNovo.id)]).catch(() => imoveis)
+      alertasDeExemplo = [maisNovo.id]
+    }
+
     const dados: DadosTela = {
       regiao: { id: regiao.id, nome: regiao.nome, uf: regiao.uf, brasaoUrl: regiao.brasaoUrl, bbox: regiao.bbox, centro: regiao.centro, contorno: regiao.contorno, vizinhos, unidades },
       focos,
+      imoveis: imoveis.imoveis,
+      focosDesde: imoveis.focosDesde,
       alertas,
+      desmatamentoDesde: imoveis.desmatamentoDesde,
+      alertasDeExemplo,
       estacoes,
       clima,
       previsao,

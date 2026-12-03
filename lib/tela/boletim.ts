@@ -19,6 +19,30 @@ export interface FocoTela {
   codImovel: string | null
 }
 
+/**
+ * um imóvel rural do CAR onde caiu foco de calor ou alerta de desmatamento nos últimos 30 dias: só esses vêm (o mapa mostra os
+ * de foco na cena dos focos, os de alerta na do desmatamento). O código do CAR liga o foco ao imóvel e nunca vai para a tela.
+ */
+export interface ImovelTela {
+  cod: string
+  /** o nome dado ao imóvel no Prisma; null quando ninguém deu nome (o CAR não tem) */
+  nome: string | null
+  areaHa: number | null
+  bbox: Bbox
+  /** um ponto dentro do imóvel, para o número dele no mapa [lon, lat] */
+  centro: [number, number]
+  geometria: Geometry | null
+  /** os focos de cada ano dentro do imóvel, dos três últimos anos (o deste ano inclui os do mês); ano sem foco não vem */
+  focosPorAno: { ano: number; focos: number }[]
+  /**
+   * os alertas de desmatamento dos últimos 30 dias que pegam o imóvel, com os hectares de cada um que caem DENTRO dele (o alerta não
+   * vem ligado ao imóvel como o foco: a ligação é pelo desenho, e um alerta na divisa conta o pedaço de cada lado)
+   */
+  alertas: { id: string; ha: number }[]
+  /** os hectares desmatados de cada ano dentro do imóvel, dos três últimos anos; ano sem alerta não vem */
+  desmatePorAno: { ano: number; ha: number }[]
+}
+
 export interface AlertaTela {
   id: string
   ha: number
@@ -104,7 +128,18 @@ export interface DadosTela {
     unidades: UnidadeTela[]
   }
   focos: FocoTela[]
+  /** os imóveis rurais com foco nos últimos 30 dias; vazia sem foco em imóvel ou com erro na leitura */
+  imoveis: ImovelTela[]
+  /** AAAA-MM-DD do foco mais antigo que temos da região: o histórico por ano não começa antes dele (ano sem dado não é zero) */
+  focosDesde: string | null
   alertas: AlertaTela[]
+  /** AAAA-MM-DD do alerta mais antigo que temos da região: o mesmo cuidado do `focosDesde`, para o histórico do desmatamento */
+  desmatamentoDesde: string | null
+  /**
+   * os alertas de exemplo: só fora de produção, sem alerta no mês, o mais recente entra como se fosse de 3 dias atrás, para ver a
+   * cena montada (a tela diz que é exemplo). Em produção nunca vem
+   */
+  alertasDeExemplo?: string[]
   estacoes: EstacaoTela[]
   /** estações de tempo dentro do município; vazia sem a chave do Weather Underground ou sem estação ligada */
   clima: EstacaoClima[]
@@ -153,6 +188,15 @@ export interface Cena {
   /** o que o mapa enquadra durante a cena (o mapa desenha tudo o que temos o tempo todo; a cena só muda o enquadramento) */
   enquadrar: Bbox
   segundos: number
+  /** a cena que anda por partes (os focos: a visão dos 30 dias, depois um imóvel de cada vez); a soma dá `segundos` */
+  passos?: PassoCena[]
+}
+
+export interface PassoCena {
+  /** o imóvel que o passo aproxima (o código do CAR); null na visão geral */
+  imovel: string | null
+  enquadrar: Bbox
+  segundos: number
 }
 
 export interface Boletim {
@@ -162,6 +206,8 @@ export interface Boletim {
 
 const SEGUNDOS_ABERTURA = 20
 const SEGUNDOS_CENA = 15
+/** a cena dos focos sem nenhum foco no mês (e a do desmatamento sem alerta): diz o zero e segue */
+const SEGUNDOS_SEM_FOCOS = 8
 /**
  * a cena da chuva vai com calma, uma coisa de cada vez no mapa: a chuva por hora nas estações (9 s), a das últimas 24 horas (9 s),
  * e as nuvens das duas últimas horas, que passam uma vez, devagar, até a mais nova (components/tela/cenas.tsx, ETAPA_MS)
@@ -510,7 +556,169 @@ export function estadoFocos(focos: FocoTela[], hoje: Date): { tom: Tom; frase: s
   return { tom: "ok", frase: "Nenhum foco de calor nos últimos 30 dias", apoio: null }
 }
 
+/** a janela da cena dos focos: os últimos 30 dias (o mesmo "no mês" de contarFocos) */
+export const DIAS_FOCOS = 30
+/** quantos imóveis a cena aproxima, um de cada vez; os outros ficam contados numa linha (a TV não passa um minuto num assunto) */
+export const MAX_IMOVEIS_CENA = 4
+/** a visão dos 30 dias e cada imóvel aproximado, em segundos (dá tempo de o mapa voar, 2,4 s, e de ler o histórico) */
+export const SEGUNDOS_PASSO = { visao: 8, imovel: 9 } as const
+
+/** um número por dia, de 30 dias atrás até hoje (31 traços: a janela inclui o dia de 30 dias atrás) */
+export function focosPorDia(focos: FocoTela[], hoje: Date): number[] {
+  const n = Array.from({ length: DIAS_FOCOS + 1 }, () => 0)
+  for (const f of focos) {
+    const d = diasAtras(f.data, hoje)
+    if (d >= 0 && d <= DIAS_FOCOS) n[DIAS_FOCOS - d]++
+  }
+  return n
+}
+
+export interface FocosDoImovel {
+  imovel: ImovelTela
+  /** quantos focos caíram nele nos últimos 30 dias */
+  focos: number
+  /** AAAA-MM-DD do último */
+  ultimo: string
+  porDia: number[]
+}
+
+/**
+ * Os focos dos últimos 30 dias, por imóvel rural: o que tem mais focos primeiro; no empate, o do foco mais novo. `fora` conta os
+ * que não caíram em imóvel do CAR. O foco ligado a um imóvel que não veio (sem desenho) não entra em nenhum dos dois.
+ */
+export function focosPorImovel(focos: FocoTela[], imoveis: ImovelTela[], hoje: Date): { imoveis: FocosDoImovel[]; fora: number } {
+  const doMes = focos.filter((f) => diasAtras(f.data, hoje) <= DIAS_FOCOS)
+  const porCod = new Map<string, FocoTela[]>()
+  let fora = 0
+  for (const f of doMes) {
+    if (!f.codImovel) {
+      fora++
+      continue
+    }
+    porCod.set(f.codImovel, [...(porCod.get(f.codImovel) ?? []), f])
+  }
+  const lista = imoveis.flatMap((imovel) => {
+    const seus = porCod.get(imovel.cod)
+    if (!seus?.length) return []
+    return [{ imovel, focos: seus.length, ultimo: seus.reduce((u, f) => (f.data > u ? f.data : u), seus[0].data), porDia: focosPorDia(seus, hoje) }]
+  })
+  lista.sort((a, b) => b.focos - a.focos || b.ultimo.localeCompare(a.ultimo))
+  return { imoveis: lista, fora }
+}
+
+/** o nome do imóvel na tela: o nome dado a ele, senão o tamanho ("Imóvel de 1.240 hectares"); nunca o código do CAR */
+export function nomeDoImovel(i: ImovelTela): string {
+  if (i.nome) return i.nome
+  return i.areaHa != null && i.areaHa > 0 ? `Imóvel de ${ha(i.areaHa)}` : "Imóvel rural sem nome"
+}
+
+/** a frase do imóvel aproximado: quantos focos e quando foi o último; o tamanho embaixo, se o nome já não o disse */
+export function fraseDoImovel(g: FocosDoImovel, hoje: Date): { frase: string; apoio: string | null } {
+  const ultimo = quando(g.ultimo, hoje) ?? ""
+  const frase = g.focos === 1 ? `1 foco de calor, ${ultimo}` : `${g.focos} focos de calor, o último ${ultimo}`
+  return { frase, apoio: g.imovel.nome && g.imovel.areaHa != null && g.imovel.areaHa > 0 ? `Imóvel de ${ha(g.imovel.areaHa)}` : null }
+}
+
+export interface AnoDoHistorico {
+  ano: number
+  valor: number
+  atual: boolean
+}
+
+/**
+ * o histórico do imóvel, um número por ano: os três últimos anos, sem começar antes do primeiro dado que temos da região (antes
+ * dele não sabemos, e um zero ali mentiria). O deste ano fica marcado.
+ */
+function historico(valor: (ano: number) => number, desdeIso: string | null, hoje: Date): AnoDoHistorico[] {
+  const atual = hoje.getFullYear()
+  const desde = Math.max(atual - 2, desdeIso ? Number(desdeIso.slice(0, 4)) : atual - 2)
+  return Array.from({ length: Math.max(1, atual - desde + 1) }, (_, k) => {
+    const ano = Math.min(atual, desde + k)
+    return { ano, valor: valor(ano), atual: ano === atual }
+  })
+}
+
+/** os focos de cada ano no imóvel */
+export const historicoDeFocos = (i: ImovelTela, focosDesde: string | null, hoje: Date) =>
+  historico((ano) => i.focosPorAno.find((a) => a.ano === ano)?.focos ?? 0, focosDesde, hoje)
+
+/** os hectares desmatados de cada ano no imóvel */
+export const historicoDeDesmate = (i: ImovelTela, desmatamentoDesde: string | null, hoje: Date) =>
+  historico((ano) => i.desmatePorAno.find((a) => a.ano === ano)?.ha ?? 0, desmatamentoDesde, hoje)
+
+/**
+ * os passos de uma cena por imóvel: a visão dos 30 dias (o que aconteceu e os imóveis inteiros) e depois um imóvel de cada vez,
+ * no máximo MAX_IMOVEIS_CENA; sem imóvel, nenhum passo
+ */
+function passosPorImovel(visao: Bbox, imoveis: ImovelTela[]): PassoCena[] | undefined {
+  const daVez = imoveis.slice(0, MAX_IMOVEIS_CENA)
+  if (!daVez.length) return undefined
+  return [
+    { imovel: null, enquadrar: visao, segundos: SEGUNDOS_PASSO.visao },
+    ...daVez.map((i) => ({ imovel: i.cod, enquadrar: caixaComFolga(i.bbox), segundos: SEGUNDOS_PASSO.imovel })),
+  ]
+}
+
+/** a caixa do imóvel com folga em volta: o imóvel inteiro à vista, com um pouco do vizinho para se situar */
+export function caixaComFolga([x0, y0, x1, y1]: Bbox, fracao = 0.15, minimo = 0.004): Bbox {
+  const f = Math.max(minimo, fracao * Math.max(x1 - x0, y1 - y0))
+  return [x0 - f, y0 - f, x1 + f, y1 + f]
+}
+
+const unirCaixas = (caixas: (Bbox | null)[]): Bbox | null => {
+  const v = caixas.filter((c): c is Bbox => c != null)
+  if (!v.length) return null
+  return [Math.min(...v.map((c) => c[0])), Math.min(...v.map((c) => c[1])), Math.max(...v.map((c) => c[2])), Math.max(...v.map((c) => c[3]))]
+}
+
 // ── Desmatamento ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** a janela da cena do desmatamento: os últimos 30 dias, como a dos focos e o "último mês" de estadoDesmatamento */
+export const DIAS_DESMATAMENTO = 30
+
+export interface DesmateDoImovel {
+  imovel: ImovelTela
+  /** os alertas do mês que pegam o imóvel, do mais novo ao mais velho, com os hectares dentro dele */
+  alertas: { id: string; ha: number; data: string }[]
+  /** os hectares desmatados dentro dele no mês */
+  ha: number
+  /** AAAA-MM-DD do alerta mais novo */
+  ultimo: string
+}
+
+/** o pedaço do alerta que conta: menos que isso é o fio da divisa (as duas malhas não batem ponto a ponto), não desmatamento no imóvel */
+const HA_MINIMO_NO_IMOVEL = 0.05
+
+/**
+ * Os alertas de desmatamento dos últimos 30 dias, por imóvel rural: o de mais hectares primeiro; no empate, o do alerta mais novo.
+ * `fora` conta os alertas que não pegam imóvel nenhum, com a área deles.
+ */
+export function alertasPorImovel(alertas: AlertaTela[], imoveis: ImovelTela[], hoje: Date): { imoveis: DesmateDoImovel[]; fora: { alertas: number; ha: number } } {
+  const doMes = new Map(alertas.filter((a) => diasAtras(a.data, hoje) <= DIAS_DESMATAMENTO).map((a) => [a.id, a]))
+  const emImovel = new Set<string>()
+  const lista = imoveis.flatMap((imovel) => {
+    const seus = (imovel.alertas ?? []).flatMap((x) => {
+      const a = doMes.get(x.id)
+      return a && x.ha >= HA_MINIMO_NO_IMOVEL ? [{ id: x.id, ha: x.ha, data: a.data }] : []
+    })
+    if (!seus.length) return []
+    seus.forEach((x) => emImovel.add(x.id))
+    seus.sort((a, b) => b.data.localeCompare(a.data))
+    return [{ imovel, alertas: seus, ha: seus.reduce((s, x) => s + x.ha, 0), ultimo: seus[0].data }]
+  })
+  lista.sort((a, b) => b.ha - a.ha || b.ultimo.localeCompare(a.ultimo))
+  const fora = [...doMes.values()].filter((a) => !emImovel.has(a.id))
+  return { imoveis: lista, fora: { alertas: fora.length, ha: fora.reduce((s, a) => s + a.ha, 0) } }
+}
+
+/** a frase do imóvel aproximado na cena do desmatamento: quanto e quando; o tamanho do imóvel embaixo, se o nome não o disse */
+export function fraseDoDesmate(g: DesmateDoImovel, hoje: Date): { frase: string; apoio: string | null } {
+  const ultimo = quando(g.ultimo, hoje) ?? ""
+  const frase = g.alertas.length === 1
+    ? `${ha(g.ha)} desmatados, ${ultimo}`
+    : `${ha(g.ha)} em ${g.alertas.length} alertas, o último ${ultimo}`
+  return { frase, apoio: g.imovel.nome && g.imovel.areaHa != null && g.imovel.areaHa > 0 ? `Imóvel de ${ha(g.imovel.areaHa)}` : null }
+}
 
 export function estadoDesmatamento(alertas: AlertaTela[], hoje: Date): { tom: Tom; frase: string; apoio: string | null; recentes: AlertaTela[] } {
   const recentes = alertas.filter((a) => diasAtras(a.data, hoje) <= 30)
@@ -663,11 +871,17 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
     segundos: SEGUNDOS_TEMPO,
   })
 
+  // a cena dos focos vale o ano inteiro, como a da chuva (pedido: "devemos mostrar mesmo se os focos forem 0"): "nenhum foco no
+  // mês" também é o que se quer saber. Sem foco ela é curta, só o zero e o mês vazio
   const c = contarFocos(d.focos, hoje)
-  if (c.mes > 0) {
+  {
+    const doMes = d.focos.filter((f) => diasAtras(f.data, hoje) <= DIAS_FOCOS)
     const daSemana = d.focos.filter((f) => diasAtras(f.data, hoje) <= 7)
-    const mostrar = daSemana.length ? daSemana : d.focos
-    const comCar = mostrar.filter((f) => f.codImovel).length
+    const comCar = (daSemana.length ? daSemana : d.focos).filter((f) => f.codImovel).length
+    // a visão dos 30 dias enquadra os focos e os imóveis inteiros; depois o mapa aproxima um imóvel de cada vez, os de mais focos
+    const daVez = focosPorImovel(d.focos, d.imoveis ?? [], hoje).imoveis.slice(0, MAX_IMOVEIS_CENA).map((g) => g.imovel)
+    const visao = unirCaixas([caixaDosPontos(doMes.map((f) => [f.lon, f.lat])), ...daVez.map((i) => i.bbox)]) ?? regiao
+    const passos = passosPorImovel(visao, daVez)
     cenas.push({
       id: "focos",
       titulo: "Focos de calor",
@@ -678,13 +892,19 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
         ...(focos.apoio ? [{ tom: "neutro" as Tom, titulo: "Contexto", frase: focos.apoio }] : []),
         ...(comCar ? [{ tom: "neutro" as Tom, titulo: "Imóveis", frase: `${plural(comCar, "foco caiu", "focos caíram")} dentro de imóvel rural do CAR` }] : []),
       ],
-      enquadrar: caixaDosPontos(mostrar.map((f) => [f.lon, f.lat])) ?? regiao,
-        segundos: SEGUNDOS_CENA,
+      enquadrar: visao,
+      segundos: passos ? passos.reduce((s, p) => s + p.segundos, 0) : c.mes > 0 ? SEGUNDOS_CENA : SEGUNDOS_SEM_FOCOS,
+      passos,
     })
   }
 
-  if (desm.recentes.length > 0) {
-    const maior = desm.recentes.reduce((m, a) => (a.ha > m.ha ? a : m))
+  // a cena do desmatamento vale o ano inteiro, como a dos focos (pedido: "vamos fazer o mesmo pra desmatamento dos últimos 30
+  // dias"): a visão do mês e um imóvel de cada vez; sem alerta no mês, curta, só o zero
+  {
+    const maior = desm.recentes.reduce<AlertaTela | null>((m, a) => (!m || a.ha > m.ha ? a : m), null)
+    const daVez = alertasPorImovel(d.alertas, d.imoveis ?? [], hoje).imoveis.slice(0, MAX_IMOVEIS_CENA).map((g) => g.imovel)
+    const visao = unirCaixas([caixaDosPontos(desm.recentes.map((a) => a.centro)), ...daVez.map((i) => i.bbox)]) ?? regiao
+    const passos = passosPorImovel(visao, daVez)
     cenas.push({
       id: "desmatamento",
       titulo: "Desmatamento",
@@ -693,10 +913,11 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
       fonte: "Alertas do MapBiomas",
       linhas: [
         ...(desm.apoio ? [{ tom: "neutro" as Tom, titulo: "Área", frase: desm.apoio }] : []),
-        { tom: "neutro", titulo: "Maior alerta", frase: `${ha(maior.ha)}, detectado ${quando(maior.data, hoje)}` },
+        ...(maior ? [{ tom: "neutro" as Tom, titulo: "Maior alerta", frase: `${ha(maior.ha)}, detectado ${quando(maior.data, hoje)}` }] : []),
       ],
-      enquadrar: caixaDosPontos(desm.recentes.map((a) => a.centro)) ?? regiao,
-        segundos: SEGUNDOS_CENA,
+      enquadrar: visao,
+      segundos: passos ? passos.reduce((s, p) => s + p.segundos, 0) : desm.recentes.length > 0 ? SEGUNDOS_CENA : SEGUNDOS_SEM_FOCOS,
+      passos,
     })
   }
 
@@ -713,10 +934,14 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
     })
   }
 
-  // o mais grave primeiro; empate fica na ordem de quem pergunta "como está?": o tempo, o fogo, o desmatamento, os rios
-  const ordenadas = cenas.map((cena, i) => ({ cena, i })).sort((a, b) => PESO[a.cena.tom] - PESO[b.cena.tom] || a.i - b.i).map((x) => x.cena)
+  // ordem fixa, a mesma em toda volta (pedido: "a ordem é agora, chuva, desmatamento e focos de calor"); os rios por último.
+  // A gravidade não reordena: quem olha a TV sabe o que vem depois, e o tom já diz o que é grave
+  const ordenadas = ORDEM_DAS_CENAS.flatMap((id) => cenas.filter((c) => c.id === id))
   return { manchetes, cenas: [abertura, ...ordenadas] }
 }
+
+/** a ordem das cenas depois da abertura ("agora") */
+export const ORDEM_DAS_CENAS = ["tempo", "desmatamento", "focos", "rios"] as const
 
 /** até quando o dado da tela vale: passado isso, a tela diz que está desatualizada em vez de mostrar o velho como se fosse de agora */
 export const MINUTOS_VALIDADE = 60

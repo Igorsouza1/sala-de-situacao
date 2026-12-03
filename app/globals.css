@@ -40,6 +40,10 @@
   --color-accent-foreground: #181a19;
   --color-mineral: #54705f; /* assinatura em detalhes */
   --color-stone: #858b86; /* só elementos sem texto */
+  /* Bonito (só a barra da TV, pedido do responsável de produto): as cores do brasão do município. O azul é o da faixa "BONITO",
+     escurecido até o texto branco ler a 7:1; o ouro é o da cana, só em fio fino, nunca texto (é o complementar do azul: acende sem gritar) */
+  --color-bonito: #0a5f80;
+  --color-bonito-ouro: #e2b93b;
 
   /* Dados e severidade (4.2): quem tem cor é o conteúdo */
   --color-crit: #c8431a; /* crítico, fogo */
@@ -341,4 +345,20 @@
 }
 .acao-hover-popup-pinned {
   pointer-events: auto;
+}
+
+/*
+  A barra da TV no tema de Bonito, por esquema análogo de azuis: o azul profundo do brasão estrutura (topo, etapa, progresso), o
+  azul-água mais vivo continua sendo o dado (chuva), e o fundo é um cinza puxado para o mesmo azul, para tudo parecer da mesma família.
+  O ouro da cana é o acento único, no fio sob o topo (60-30-10: fundo frio claro, azul, ouro). Só troca os tokens dentro da barra.
+*/
+.tema-bonito {
+  --color-primary: var(--color-bonito);
+  --color-primary-foreground: #ffffff;
+  --color-ring: var(--color-bonito);
+  --color-muted: color-mix(in oklab, #ffffff 93%, #0a5f80); /* fundo afundado, frio */
+  --color-muted-foreground: #4f6470; /* texto secundário, 5,9:1 no branco */
+  --color-border: #dbe5ea;
+  --color-secondary: color-mix(in oklab, #ffffff 85%, #0a5f80);
+  --color-secondary-foreground: #0a4a63;
 }
