@@ -8,6 +8,10 @@ import { TOM_COR, TOM_PALAVRA, quando } from "@/components/situacao/estado"
 import {
   chuva24h,
   chuvaDoDia,
+  chuvaNasEstacoes,
+  proximasHoras,
+  respostaAgora,
+  type SateliteAgora,
   contarFocos,
   diaDaPrevisao,
   estadoDesmatamento,
@@ -236,8 +240,10 @@ function Temperaturas({ dados }: { dados: DadosTela }) {
   if (lidas.length === 0) return null
   const maximas = dados.clima.map((e) => e.tMax24h).filter((v): v is number => v != null)
   const minimas = dados.clima.map((e) => e.tMin24h).filter((v): v is number => v != null)
+  // a leitura é de hora em hora e espaçada para caber na cota do Weather Underground: o título diz de quando ela é, não "agora"
+  const ultima = lidas.reduce((m, e) => (e.leituraEm > m ? e.leituraEm : m), lidas[0].leituraEm)
   return (
-    <Cartao titulo="Temperatura agora" icone={Thermometer} ordem={1} compacto>
+    <Cartao titulo={`Temperatura às ${format(new Date(ultima), "H")}h`} icone={Thermometer} ordem={1} compacto>
       <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${lidas.length}, minmax(0, 1fr))` }}>
         {lidas.map((e) => (
           // como o placar (correção: "o mesmo para a temperatura agora"): número grande e centrado na coluna, o vento pequeno embaixo.
@@ -290,18 +296,33 @@ function Vento({ de, kmh }: { de: number | null; kmh: number | null }) {
   )
 }
 
-function CenaTempo({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
+/** o que o satélite disse para a cena da chuva: a frase pronta, ou ainda procurando, ou sem imagem nova */
+export type SateliteDaCena = SateliteAgora | "carregando" | "sem-imagem" | null
+
+const PESO_TOM: Record<Tom, number> = { crit: 0, atencao: 1, ok: 2, neutro: 3 }
+const pior = (a: Tom, b: Tom) => (PESO_TOM[b] < PESO_TOM[a] ? b : a)
+
+/**
+ * A cena da chuva responde, em ordem: está chovendo agora, e onde? (as estações no chão e o satélite no município inteiro), quanto
+ * choveu (o medido), e vai chover? (as próximas horas, depois os dias). No mapa, as nuvens das últimas duas horas passam.
+ */
+function CenaTempo({ dados, hoje, satelite }: { dados: DadosTela; hoje: Date; satelite: SateliteDaCena }) {
   const p = dados.previsao
   const c = chuva24h(chuvaDoDia(dados).valor)
   const prev = previsao(p?.dias, hoje)
+  const horas = proximasHoras(p?.horas, hoje)
+  const agora = respostaAgora(chuvaNasEstacoes(dados.clima, hoje), satelite)
   const dias = (p?.dias ?? []).filter((d) => differenceInCalendarDays(dia(d.data), hoje) >= 0).slice(0, 5)
   const maior = dias.reduce((m, d) => Math.max(m, d.chuvaMm), 0)
   const medidas = dados.clima.filter((e) => e.chuva24h != null)
   const maisChuva = medidas.reduce<(typeof medidas)[number] | null>((m, e) => (!m || (e.chuva24h as number) > (m.chuva24h as number) ? e : m), null)
   return (
     <>
+      <Cartao titulo="Agora" icone={CloudRain} tom={agora.tom} ordem={0} compacto>
+        <Frase frase={agora.frase} apoio={agora.apoio} />
+      </Cartao>
       {maisChuva ? (
-        <Cartao titulo="Chuva medida nas últimas 24 horas" icone={CloudRain} tom={c.tom} ordem={0}>
+        <Cartao titulo="Chuva medida nas últimas 24 horas" icone={CloudRain} tom={c.tom} ordem={1} compacto>
           {(maisChuva.chuva24h as number) < 0.2 ? (
             <Frase frase="Não choveu" apoio={medidas.length > 1 ? `Em nenhuma das ${medidas.length} estações` : "Na estação do município"} />
           ) : (
@@ -312,10 +333,10 @@ function CenaTempo({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
             />
           )}
           {medidas.length > 1 && (
-            <div className="mt-4">
+            <div className="mt-3">
               <Barras
                 cor="var(--color-water)"
-                altura={48}
+                altura={28}
                 // sem nome (C41): cada barra é um círculo do mapa, na mesma ordem (oeste para leste) e com o mesmo valor
                 itens={daEsquerdaParaDireita(medidas).map((e) => {
                   const v = e.chuva24h as number
@@ -326,7 +347,7 @@ function CenaTempo({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
           )}
         </Cartao>
       ) : p && (
-      <Cartao titulo="Últimas 24 horas" icone={CloudRain} tom={c.tom} ordem={0}>
+      <Cartao titulo="Últimas 24 horas" icone={CloudRain} tom={c.tom} ordem={1} compacto>
         {p.chuva24h == null ? (
           <Frase frase="Sem leitura de chuva" />
         ) : p.chuva24h < 0.2 ? (
@@ -337,11 +358,13 @@ function CenaTempo({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
       </Cartao>
       )}
       {p && (
-      <Cartao titulo="Próximos dias" icone={CloudRain} tom={prev.tom} ordem={1}>
-        <Frase frase={prev.frase} />
-        <div className="mt-4">
+      <Cartao titulo="Próximas horas e dias" icone={CloudRain} tom={horas ? pior(horas.tom, prev.tom) : prev.tom} ordem={2} compacto>
+        {/* primeiro as horas (é o "vai chover?" de quem olha a TV agora), os dias embaixo e nas barras */}
+        <Frase frase={horas?.frase ?? prev.frase} apoio={horas ? prev.frase : null} />
+        <div className="mt-3">
           <Barras
             cor="var(--color-water)"
+            altura={36}
             itens={dias.map((d) => {
               const nome = diaDaPrevisao(d.data, hoje).replace(/^(na|no) /, "").replace(/-feira$/, "")
               return {
@@ -353,12 +376,6 @@ function CenaTempo({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
             })}
           />
         </div>
-        {dias[0]?.tMax != null && dias[0]?.tMin != null && (
-          <p className="mt-3 text-xs text-muted-foreground">
-            Hoje, máxima de <span className="font-mono tabular-nums">{Math.round(dias[0].tMax)}°</span> e mínima de{" "}
-            <span className="font-mono tabular-nums">{Math.round(dias[0].tMin)}°</span>
-          </p>
-        )}
       </Cartao>
       )}
     </>
@@ -437,10 +454,10 @@ function CenaRios({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
   )
 }
 
-export function CorpoDaCena({ cena, dados, hoje }: { cena: Cena; dados: DadosTela; hoje: Date }) {
+export function CorpoDaCena({ cena, dados, hoje, satelite = null }: { cena: Cena; dados: DadosTela; hoje: Date; satelite?: SateliteDaCena }) {
   switch (cena.id) {
     case "abertura": return <CenaAbertura dados={dados} hoje={hoje} />
-    case "tempo": return <CenaTempo dados={dados} hoje={hoje} />
+    case "tempo": return <CenaTempo dados={dados} hoje={hoje} satelite={satelite} />
     case "focos": return <CenaFocos dados={dados} hoje={hoje} />
     case "desmatamento": return <CenaDesmatamento dados={dados} hoje={hoje} />
     case "rios": return <CenaRios dados={dados} hoje={hoje} />

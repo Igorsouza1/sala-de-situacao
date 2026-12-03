@@ -1,24 +1,55 @@
-// As estações de tempo do município, pelo Weather Underground (estações pessoais, PWS): temperatura agora e chuva MEDIDA nas
-// últimas 24 horas. Nada é salvo: a resposta fica em memória por uma hora (a TV busca de 10 em 10 minutos, o Weather Underground é
-// chamado no máximo uma vez por hora por município). A chave fica só no servidor (WU_API_KEY).
-// As partes puras (a conta das 24 horas, o ponto dentro do município) são exportadas para o teste. A estação não tem nome na tela
-// (DESIGN.md C41): o lugar dela é o círculo no mapa.
-import type { Geometry, Position } from "geojson"
+// As estações de tempo do município, pelo Weather Underground (estações pessoais, PWS): a chuva MEDIDA nas 24 horas, a temperatura
+// e o vento da última leitura. Nada é salvo no banco.
+//
+// A COTA manda (correção: "só temos 1500 por mês e ainda vou colocar mais estações"). Cada estação custa UM pedido por leitura (o
+// histórico por hora traz tudo: a chuva de cada hora, a temperatura, o vento), e o intervalo entre leituras sai da cota dividida
+// pelo número de estações (intervaloDeLeitura): mais estações, leituras mais espaçadas, o mesmo gasto no mês. A lista de estações
+// perto da cidade custa dois pedidos e é refeita uma vez por semana. As respostas ficam no cache de dados do Next (o mesmo para
+// todas as TVs e todas as instâncias do servidor), não na memória de uma instância, que some a cada partida a frio.
+// O "está chovendo agora?" não depende daqui: quem responde é o satélite (lib/tela/nuvens.ts); a estação confirma quando a
+// leitura dela é recente. A chave fica só no servidor (WU_API_KEY); WU_COTA_MES muda a cota (padrão 1500).
+// As partes puras (a conta das 24 horas, o intervalo) são exportadas para o teste; as contas de lugar ficam em ./geo. A estação não
+// tem nome na tela (DESIGN.md C41): o lugar dela é o círculo no mapa.
+import type { Geometry } from "geojson"
 import type { EstacaoClima } from "./boletim"
+import { distanciaKm, pontoDentro } from "./geo"
 
 const API = "https://api.weather.com"
 const TEMPO_LIMITE_MS = 8000
-const VALIDADE_MS = 60 * 60_000
-/** quando alguma estação falhou (fora do ar, limite de pedidos), a lista incompleta vale pouco: tenta de novo logo */
-const VALIDADE_FALHA_MS = 5 * 60_000
-/** leitura mais velha que isso é estação desligada: não aparece */
-const LEITURA_MAX_MS = 3 * 3600_000
+/** a lista das estações perto da cidade muda pouco: uma vez por semana */
+const LISTA_VALE_S = 7 * 24 * 3600
+/** a cota de pedidos por mês da chave do Weather Underground */
+export const COTA_MES_PADRAO = 1500
+/** quanto da cota a tela se permite: o resto fica para a lista semanal, para testes e para imprevistos */
+const USO_DA_COTA = 0.8
+/** a estação cuja última leitura é mais velha que o intervalo mais isso está desligada: não aparece */
+const FOLGA_DESLIGADA_MS = 3 * 3600_000
 
 // ── Partes puras ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface HoraWU {
   obsTimeUtc: string
-  metric: { precipTotal: number | null; tempHigh: number | null; tempLow: number | null }
+  /** de onde o vento vem, em média na hora (0 = norte) */
+  winddirAvg?: number | null
+  metric: {
+    precipTotal: number | null
+    tempHigh: number | null
+    tempLow: number | null
+    tempAvg?: number | null
+    windspeedAvg?: number | null
+    /** a maior intensidade da chuva na hora, mm/h */
+    precipRate?: number | null
+  }
+}
+
+/**
+ * De quanto em quanto tempo cada estação é lida para caber na cota do mês: estações × leituras no mês ≤ 80% da cota. De meia em
+ * meia hora, nunca menos de uma hora. Com 1500 por mês: 3 estações, de 2 em 2 horas; 6 estações, de 4 em 4.
+ */
+export function intervaloDeLeitura(estacoes: number, cotaMes: number = COTA_MES_PADRAO): number {
+  const leiturasNoMes = (cotaMes * USO_DA_COTA) / Math.max(1, estacoes)
+  const horas = Math.max(1, (30 * 24) / leiturasNoMes)
+  return (Math.ceil(horas * 2) / 2) * 3600_000
 }
 
 /**
@@ -58,45 +89,14 @@ export function extremosDas24h(horas: HoraWU[], agora: Date): { tMax: number | n
   return { tMax: altas.length ? Math.max(...altas) : null, tMin: baixas.length ? Math.min(...baixas) : null }
 }
 
-const RAD = Math.PI / 180
-export function distanciaKm(a: [number, number], b: [number, number]): number {
-  const dLat = (b[1] - a[1]) * RAD
-  const dLon = (b[0] - a[0]) * RAD
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * RAD) * Math.cos(b[1] * RAD) * Math.sin(dLon / 2) ** 2
-  return 2 * 6371 * Math.asin(Math.sqrt(h))
-}
-
-function dentroDoAnel(p: [number, number], anel: Position[]): boolean {
-  let dentro = false
-  for (let i = 0, j = anel.length - 1; i < anel.length; j = i++) {
-    const [xi, yi] = anel[i]
-    const [xj, yj] = anel[j]
-    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) dentro = !dentro
-  }
-  return dentro
-}
-
-/** o ponto cai dentro do município? (polígono com buracos, multipolígono ou coleção) */
-export function pontoDentro(p: [number, number], g: Geometry | null): boolean {
-  if (!g) return true
-  switch (g.type) {
-    case "Polygon":
-      return dentroDoAnel(p, g.coordinates[0]) && !g.coordinates.slice(1).some((buraco) => dentroDoAnel(p, buraco))
-    case "MultiPolygon":
-      return g.coordinates.some((poli) => pontoDentro(p, { type: "Polygon", coordinates: poli }))
-    case "GeometryCollection":
-      return g.geometries.some((x) => pontoDentro(p, x))
-    default:
-      return false
-  }
-}
-
 // ── Busca ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-async function pegar<T>(caminho: string, chave: string): Promise<T | null> {
+/** o pedido ao Weather Underground, guardado no cache de dados do Next por `valeS` segundos (vencido, o próximo pedido da TV
+ * recebe o guardado e o Next busca o novo por trás: um pedido por intervalo, quantas TVs e instâncias houver) */
+async function pegar<T>(caminho: string, chave: string, valeS: number): Promise<T | null> {
   const r = await fetch(`${API}${caminho}${caminho.includes("?") ? "&" : "?"}format=json&apiKey=${chave}`, {
     signal: AbortSignal.timeout(TEMPO_LIMITE_MS),
-    cache: "no-store",
+    next: { revalidate: valeS },
   })
   // 204: a estação existe mas não mandou leitura (desligada)
   if (r.status === 204) return null
@@ -110,70 +110,67 @@ interface Perto {
 interface Ponto {
   location: { latitude: number; longitude: number }
 }
-interface Atual {
-  /** winddir: de onde o vento vem, em graus (0 = norte) */
-  observations: { obsTimeUtc: string; lat: number; lon: number; winddir: number | null; metric: { temp: number | null; windSpeed: number | null } }[]
-}
 interface Horas {
   observations: HoraWU[]
 }
 
-const memoria = new Map<string, { em: number; validade: number; estacoes: EstacaoClima[] }>()
+/** a cota do mês, da variável WU_COTA_MES (padrão 1500) */
+function cotaDoMes(): number {
+  const v = Number(process.env.WU_COTA_MES)
+  return Number.isFinite(v) && v > 0 ? v : COTA_MES_PADRAO
+}
 
 /**
- * As estações de tempo dentro do município, com a temperatura agora e a chuva das últimas 24 horas. Sem chave, devolve lista
- * vazia (a tela usa a estimativa do modelo do tempo). Estação desligada ou fora do município fica de fora.
+ * As estações de tempo dentro do município, com a chuva das 24 horas e a temperatura e o vento da última hora. Sem chave, devolve
+ * lista vazia (a tela usa a estimativa do modelo do tempo). Estação desligada ou fora do município fica de fora.
  */
-export async function buscarClima(centro: [number, number], contorno: Geometry | null, chaveMemoria: string): Promise<EstacaoClima[]> {
+export async function buscarClima(centro: [number, number], contorno: Geometry | null): Promise<EstacaoClima[]> {
   const chave = process.env.WU_API_KEY
   if (!chave) return []
-  const guardado = memoria.get(chaveMemoria)
-  if (guardado && Date.now() - guardado.em < guardado.validade) return guardado.estacoes
 
   const geo = `${centro[1].toFixed(4)},${centro[0].toFixed(4)}`
   // a sede: o ponto da cidade que o próprio Weather Underground usa para o lugar
-  const lugar = await pegar<Ponto>(`/v3/location/point?geocode=${geo}&language=pt-BR`, chave).catch(() => null)
+  const lugar = await pegar<Ponto>(`/v3/location/point?geocode=${geo}&language=pt-BR`, chave, LISTA_VALE_S).catch(() => null)
   const sede: [number, number] | null = lugar ? [lugar.location.longitude, lugar.location.latitude] : null
-  const perto = await pegar<Perto>(`/v3/location/near?geocode=${sede ? `${sede[1]},${sede[0]}` : geo}&product=pws`, chave)
+  const perto = await pegar<Perto>(`/v3/location/near?geocode=${sede ? `${sede[1]},${sede[0]}` : geo}&product=pws`, chave, LISTA_VALE_S)
   const candidatas = (perto?.location.stationId ?? [])
     .map((id, i) => ({ id, ponto: [perto!.location.longitude[i], perto!.location.latitude[i]] as [number, number] }))
     .filter((c) => pontoDentro(c.ponto, contorno))
 
-  const agora = new Date()
-  // estação que falhou não é estação desligada: some só desta vez, e a lista não fica guardada por uma hora assim
-  let falhas = 0
-  const falhou = (id: string) => (error: unknown) => {
-    falhas++
-    console.error(`Weather Underground: falha ao ler a estação ${id}:`, error)
-    return null
-  }
+  // toda estação do município conta na cota, a desligada também (o pedido é feito para saber que ela está desligada)
+  const intervalo = intervaloDeLeitura(candidatas.length, cotaDoMes())
+  const agora = Date.now()
   const lidas = await Promise.all(
     candidatas.map(async (c): Promise<EstacaoClima | null> => {
-      const [atual, horas] = await Promise.all([
-        pegar<Atual>(`/v2/pws/observations/current?stationId=${c.id}&units=m&numericPrecision=decimal`, chave).catch(falhou(c.id)),
-        pegar<Horas>(`/v2/pws/observations/hourly/7day?stationId=${c.id}&units=m&numericPrecision=decimal`, chave).catch(falhou(c.id)),
-      ])
-      const obs = atual?.observations?.[0]
-      if (!obs || agora.getTime() - new Date(obs.obsTimeUtc).getTime() > LEITURA_MAX_MS) return null
-      const h = horas?.observations ?? []
-      const { tMax, tMin } = extremosDas24h(h, agora)
+      const horas = await pegar<Horas>(`/v2/pws/observations/hourly/7day?stationId=${c.id}&units=m&numericPrecision=decimal`, chave, intervalo / 1000)
+        .catch((error) => {
+          console.error(`Weather Underground: falha ao ler a estação ${c.id}:`, error)
+          return null
+        })
+      const h = [...(horas?.observations ?? [])].sort((a, b) => a.obsTimeUtc.localeCompare(b.obsTimeUtc))
+      const ultima = h[h.length - 1]
+      if (!ultima) return null
+      const leitura = new Date(ultima.obsTimeUtc)
+      if (agora - leitura.getTime() > intervalo + FOLGA_DESLIGADA_MS) return null
+      // as 24 horas são as que terminam na última leitura: entre uma leitura e outra a janela não anda sozinha e não "perde" a
+      // chuva que ainda não foi lida
+      const { tMax, tMin } = extremosDas24h(h, leitura)
       return {
         id: c.id,
         ponto: c.ponto,
-        temperatura: obs.metric?.temp ?? null,
+        temperatura: ultima.metric?.tempAvg ?? null,
         tMax24h: tMax,
         tMin24h: tMin,
-        chuva24h: chuvaDas24h(h, agora),
-        ventoDe: obs.winddir ?? null,
-        ventoKmh: obs.metric?.windSpeed ?? null,
-        leituraEm: obs.obsTimeUtc,
+        chuva24h: chuvaDas24h(h, leitura),
+        chuvaAgora: ultima.metric?.precipRate ?? null,
+        ventoDe: ultima.winddirAvg ?? null,
+        ventoKmh: ultima.metric?.windspeedAvg ?? null,
+        leituraEm: ultima.obsTimeUtc,
       }
     }),
   )
   // a da cidade primeiro, depois da mais perto para a mais longe
-  const estacoes = lidas
+  return lidas
     .filter((e): e is EstacaoClima => e != null)
     .sort((a, b) => (sede ? distanciaKm(sede, a.ponto) - distanciaKm(sede, b.ponto) : 0))
-  memoria.set(chaveMemoria, { em: Date.now(), validade: falhas > 0 ? VALIDADE_FALHA_MS : VALIDADE_MS, estacoes })
-  return estacoes
 }

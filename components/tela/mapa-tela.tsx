@@ -8,6 +8,7 @@ import { createPortal } from "react-dom"
 import type { FeatureCollection, Geometry } from "geojson"
 import { STATIC_STYLES } from "@/components/map/helpers/basemaps"
 import type { Bbox, UnidadeTela } from "@/lib/tela/boletim"
+import { rgbDoToken } from "./cor-token"
 
 // O mapa da tela: o satélite suave (o padrão do mapa principal, DESIGN.md 13) no mapa inteiro, os vizinhos num tracejado leve, as unidades de conservação num tom por tipo, sem borda, o contorno do município por cima e
 // TUDO o que a tela tem para mostrar, o tempo todo: focos, alertas, estações e a chuva. O recente vem cheio; o mais velho, claro.
@@ -17,6 +18,10 @@ const VOO_MS = 2400
 
 /** o véu das unidades de conservação: o bastante para tingir o satélite, pouco para não virar assunto */
 export const OPACIDADE_UNIDADES = 0.42
+/** as nuvens já vêm com a transparência de cada uma (a nuvem sem chuva meio apagada); a camada inteira só um pouco menos */
+const OPACIDADE_NUVENS = 0.9
+/** a troca de uma imagem das nuvens para a outra: as duas se cruzam, nada pisca (DESIGN.md 8.1) */
+const TROCA_NUVENS_MS = 450
 
 export interface Folga {
   top: number
@@ -45,21 +50,8 @@ export interface Marca {
   conteudo: React.ReactNode
 }
 
-/** O MapLibre não lê var() nem color-mix(): a cor do token é pintada num pixel e lida de volta em rgb. */
-function rgb(css: string): string {
-  const tela = document.createElement("canvas")
-  tela.width = tela.height = 1
-  const ctx = tela.getContext("2d")
-  if (!ctx) return css
-  ctx.fillStyle = css
-  ctx.fillRect(0, 0, 1, 1)
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
-  return `rgb(${r}, ${g}, ${b})`
-}
-
 function cores() {
-  const css = getComputedStyle(document.documentElement)
-  const v = (n: string) => rgb(css.getPropertyValue(n).trim())
+  const v = (n: string) => `rgb(${rgbDoToken(n).join(", ")})`
   return {
     crit: v("--color-crit"),
     warn: v("--color-warn"),
@@ -102,12 +94,24 @@ export interface MapaTelaProps {
   marcas: Marca[]
   /** o espaço que os painéis ocupam em volta, em pixels de tela: o enquadramento fica no espaço livre */
   folga: Folga
+  /** as nuvens do satélite: uma imagem por horário, a `atual` aparece; fora da cena da chuva, nenhuma */
+  nuvens?: NuvensMapa | null
 }
 
-export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga }: MapaTelaProps) {
+export interface NuvensMapa {
+  quadros: { id: string; url: string }[]
+  cantos: [[number, number], [number, number], [number, number], [number, number]]
+  atual: number
+  visivel: boolean
+}
+
+export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
+  // as camadas de nuvem dependem do estilo carregado: isto avisa os efeitos delas
+  const [carregado, setCarregado] = useState(false)
+  const nuvensNoMapa = useRef(new Set<string>())
   // os dados mais novos: quando o estilo termina de carregar, desenha o que já chegou
   const atuais = useRef({ focos, alertas, contorno, vizinhos, unidades })
   atuais.current = { focos, alertas, contorno, vizinhos, unidades }
@@ -182,9 +186,12 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       })
       pronto.current = true
       aplicar(m)
+      setCarregado(true)
     })
     return () => {
       pronto.current = false
+      nuvensNoMapa.current.clear()
+      setCarregado(false)
       m.remove()
       mapa.current = null
     }
@@ -196,6 +203,51 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     if (mapa.current && pronto.current) aplicar(mapa.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focos, alertas, contorno, vizinhos, unidades])
+
+  // as nuvens: cada horário é uma imagem no mapa, acima do satélite e das unidades de conservação e abaixo dos limites, do
+  // desmatamento e dos focos (a nuvem não esconde o que a tela conta). Entram e saem conforme as duas horas andam
+  const chaveNuvens = nuvens?.quadros.map((q) => q.id).join("|") ?? ""
+  useEffect(() => {
+    const m = mapa.current
+    if (!m || !carregado) return
+    const querem = new Set(nuvens?.quadros.map((q) => q.id) ?? [])
+    for (const id of [...nuvensNoMapa.current]) {
+      if (querem.has(id)) continue
+      m.removeLayer(`nuvem-${id}`)
+      m.removeSource(`nuvem-${id}`)
+      nuvensNoMapa.current.delete(id)
+    }
+    for (const q of nuvens?.quadros ?? []) {
+      if (nuvensNoMapa.current.has(q.id)) continue
+      m.addSource(`nuvem-${q.id}`, { type: "image", url: q.url, coordinates: nuvens!.cantos })
+      m.addLayer(
+        {
+          id: `nuvem-${q.id}`,
+          type: "raster",
+          source: `nuvem-${q.id}`,
+          paint: {
+            "raster-opacity": 0,
+            "raster-opacity-transition": { duration: TROCA_NUVENS_MS, delay: 0 },
+            "raster-fade-duration": 0,
+            "raster-resampling": "linear",
+          },
+        },
+        "vizinhos",
+      )
+      nuvensNoMapa.current.add(q.id)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [carregado, chaveNuvens])
+
+  useEffect(() => {
+    const m = mapa.current
+    if (!m || !carregado || !nuvens) return
+    nuvens.quadros.forEach((q, i) => {
+      if (!nuvensNoMapa.current.has(q.id)) return
+      m.setPaintProperty(`nuvem-${q.id}`, "raster-opacity", nuvens.visivel && i === nuvens.atual ? OPACIDADE_NUVENS : 0)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [carregado, chaveNuvens, nuvens?.atual, nuvens?.visivel])
 
   // as etiquetas: o MapLibre segura a caixa no ponto; o React desenha dentro dela
   const [caixas, setCaixas] = useState<Record<string, HTMLElement>>({})

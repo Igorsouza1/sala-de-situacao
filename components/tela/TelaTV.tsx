@@ -20,9 +20,11 @@ import {
   type EstacaoClima,
   type UnidadeTela,
 } from "@/lib/tela/boletim"
-import { MapaTela, OPACIDADE_UNIDADES, type Marca } from "./mapa-tela"
-import { CorpoDaCena, ICONE_CENA } from "./cenas"
+import { fraseDoSatelite, tendencia, type ClasseChuva } from "@/lib/tela/nuvens"
+import { MapaTela, OPACIDADE_UNIDADES, type Marca, type NuvensMapa } from "./mapa-tela"
+import { CorpoDaCena, ICONE_CENA, type SateliteDaCena } from "./cenas"
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
+import { ESPACO_NUVENS_MIN, NUVEM_VELHA_MS, useNuvens, useQuadroDaAnimacao, type Nuvens } from "./use-nuvens"
 
 // A tela (TV que fica ligada sozinha na sala de quem acompanha o município). Ninguém toca nela: abre com a visão geral, passa as
 // cenas que têm novidade e volta ao começo. É o Prisma, não um cartaz: o mapa é a tela, e por cima dele as mesmas peças do mapa
@@ -146,6 +148,24 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
 
   const velho = dados ? desatualizado(dados.geradoEm, agora) : false
 
+  // as nuvens do satélite: preparadas desde a abertura, aparecem só na cena da chuva, com as duas últimas horas passando
+  const chaveRegiao = dados ? `${dados.regiao.id}:${dados.regiao.bbox.join(",")}` : ""
+  const regiaoNuvens = useMemo(
+    () => (dados ? { bbox: dados.regiao.bbox, contorno: dados.regiao.contorno, centro: dados.regiao.centro } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chaveRegiao],
+  )
+  const nuvens = useNuvens(regiaoNuvens)
+  const naChuva = atual?.id === "tempo"
+  const ultimaNuvem = nuvens.quadros[nuvens.quadros.length - 1] ?? null
+  // a imagem que não é mais de agora não aparece como se fosse (a NASA atrasou, ou caiu a conexão)
+  const nuvemDeAgora = ultimaNuvem != null && agora.getTime() - ultimaNuvem.quando.getTime() <= NUVEM_VELHA_MS
+  const quadroNuvem = useQuadroDaAnimacao(nuvens.quadros.length, naChuva && nuvemDeAgora, nuvens.completo)
+  const nuvensMapa: NuvensMapa | null = nuvens.cantos
+    ? { quadros: nuvens.quadros.map((q) => ({ id: String(q.quando.getTime()), url: q.url })), cantos: nuvens.cantos, atual: quadroNuvem, visivel: naChuva && nuvemDeAgora }
+    : null
+  const satelite = sateliteDaCena(nuvens, nuvemDeAgora)
+
   // o mapa mostra tudo o que temos, o tempo todo; a idade fica na intensidade (o recente cheio, o velho claro)
   const hoje = new Date(minuto * 60_000)
   const focosMapa = useMemo(
@@ -162,8 +182,14 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const modoClima: ModoClima = atual?.id === "tempo" ? "chuva" : "temperatura"
   const marcas = dados ? marcasDoMapa(dados, hoje, escala, modoClima) : []
   const legenda = dados
-    ? itensDaLegenda(dados.regiao.vizinhos != null, dados.regiao.unidades, focosMapa, alertasMapa, marcas.some((m) => m.id.startsWith("estacao-")), marcas.some((m) => m.id.startsWith("clima-")), modoClima)
+    ? itensDaLegenda(
+        dados.regiao.vizinhos != null, dados.regiao.unidades, focosMapa, alertasMapa, marcas.some((m) => m.id.startsWith("estacao-")), marcas.some((m) => m.id.startsWith("clima-")), modoClima,
+        nuvensMapa?.visivel ? nuvens.quadros.flatMap((q) => q.leitura.classes) : null,
+      )
     : []
+  const tempoNuvens = nuvensMapa?.visivel && nuvens.quadros.length > 0
+    ? { de: nuvens.quadros[0].quando, ate: nuvens.quadros[nuvens.quadros.length - 1].quando, indice: quadroNuvem, total: nuvens.quadros.length, completo: nuvens.completo }
+    : null
 
   return (
     <div className="relative h-screen w-screen cursor-none overflow-hidden bg-muted text-foreground">
@@ -177,6 +203,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           alertas={alertasMapa}
           marcas={marcas}
           folga={folga}
+          nuvens={nuvensMapa}
         />
       )}
 
@@ -188,11 +215,11 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
             cena={atual}
             indice={indice}
             carga={carga.estado}
-            corpo={atual && dados ? <CorpoDaCena cena={atual} dados={dados} hoje={new Date()} /> : null}
+            corpo={atual && dados ? <CorpoDaCena cena={atual} dados={dados} hoje={new Date()} satelite={satelite} /> : null}
             hora={<Hora agora={agora} geradoEm={dados?.geradoEm ?? null} velho={velho} />}
           />
           {cenas.length > 0 && <Dock cenas={cenas} indice={indice} />}
-          {legenda.length > 0 && <Legenda itens={legenda} />}
+          {legenda.length > 0 && <Legenda itens={legenda} tempoNuvens={tempoNuvens} />}
           <p className="absolute bottom-2 right-4 text-[11px] text-muted-foreground">Imagem de satélite: Esri</p>
         </div>
       </div>
@@ -340,6 +367,15 @@ function Dock({ cenas, indice }: { cenas: Cena[]; indice: number }) {
   )
 }
 
+/** o que o satélite diz para a cena da chuva: a frase da imagem mais nova, com a nuvem que vem chegando (ou indo) */
+function sateliteDaCena(nuvens: Nuvens, deAgora: boolean): SateliteDaCena {
+  if (nuvens.estado === "carregando") return "carregando"
+  const ultima = nuvens.quadros[nuvens.quadros.length - 1]
+  if (!ultima || !deAgora) return "sem-imagem"
+  const f = fraseDoSatelite(ultima.leitura, tendencia(nuvens.quadros.map((q) => q.leitura), ESPACO_NUVENS_MIN))
+  return { tom: f.tom, frase: f.frase, chuvaNoMunicipio: ultima.leitura.dentro != null }
+}
+
 // ── O que o mapa mostra além das camadas ──────────────────────────────────────────────────────────────────────────────
 
 const mmTexto = (v: number) => v.toLocaleString("pt-BR", { maximumFractionDigits: v < 10 ? 1 : 0 })
@@ -452,7 +488,7 @@ function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoCl
   return marcas
 }
 
-type ItemLegenda = "limite" | "vizinhos" | "uc-parque" | "uc-monumento" | "uc-reserva" | "foco-recente" | "foco-mes" | "alerta-mes" | "alerta-ano" | "clima" | "clima-chuva" | "estacao"
+type ItemLegenda = "limite" | "vizinhos" | "uc-parque" | "uc-monumento" | "uc-reserva" | "foco-recente" | "foco-mes" | "alerta-mes" | "alerta-ano" | "clima" | "clima-chuva" | "estacao" | "nuvem" | "nuvem-chuva" | "nuvem-tempestade"
 
 const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   limite: "Limite do município",
@@ -464,9 +500,12 @@ const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   "foco-mes": "Foco de calor no último mês",
   "alerta-mes": "Desmatamento no último mês",
   "alerta-ano": "Desmatamento no último ano",
-  clima: "Temperatura agora: mais quente, mais vermelho",
+  clima: "Temperatura: mais quente, mais vermelho",
   "clima-chuva": "Chuva em 24 h: mais chuva, mais azul",
   estacao: "Ponto de coleta no rio",
+  nuvem: "Nuvem",
+  "nuvem-chuva": "Chuva provável: mais forte, mais azul",
+  "nuvem-tempestade": "Tempestade provável",
 }
 
 function itensDaLegenda(
@@ -477,6 +516,8 @@ function itensDaLegenda(
   estacoes: boolean,
   clima: boolean,
   modoClima: ModoClima,
+  /** as classes de chuva nas nuvens que passam agora; null sem nuvens no mapa */
+  nuvens: ClasseChuva[] | null,
 ): ItemLegenda[] {
   const itens: ItemLegenda[] = ["limite"]
   if (vizinhos) itens.push("vizinhos")
@@ -489,6 +530,11 @@ function itensDaLegenda(
   if (alertas.some((a) => !a.recente)) itens.push("alerta-ano")
   if (clima) itens.push(modoClima === "chuva" ? "clima-chuva" : "clima")
   if (estacoes) itens.push("estacao")
+  if (nuvens) {
+    itens.push("nuvem")
+    if (nuvens.some((c) => c !== "tempestade")) itens.push("nuvem-chuva")
+    if (nuvens.includes("tempestade")) itens.push("nuvem-tempestade")
+  }
   return itens
 }
 
@@ -522,6 +568,14 @@ function Amostra({ item }: { item: ItemLegenda }) {
       return <span className="h-3.5 w-3.5 rounded-full ring-1 ring-foreground/20" style={{ background: `linear-gradient(135deg, color-mix(in srgb, var(--color-water) ${MISTURA_LEVE}%, var(--color-card)), var(--color-water))` }} />
     case "estacao":
       return <span className="h-3 w-3 rounded-full" style={{ background: "var(--color-water)" }} />
+    // a nuvem sem chuva é branca meio apagada no mapa; na legenda branca, um fio grafite leve por fora (branco sobre branco nunca)
+    case "nuvem":
+      return <span className="h-3 w-3.5 rounded-full bg-card ring-1 ring-foreground/25" />
+    // do azul claro ao cheio, como no mapa
+    case "nuvem-chuva":
+      return <span className="h-3 w-3.5 rounded-full ring-1 ring-foreground/15" style={{ background: "linear-gradient(90deg, color-mix(in srgb, var(--color-water) 40%, var(--color-card)), var(--color-water))" }} />
+    case "nuvem-tempestade":
+      return <span className="h-3 w-3.5 rounded-full" style={{ background: "var(--color-crit)" }} />
   }
 }
 
@@ -529,10 +583,11 @@ function Amostra({ item }: { item: ItemLegenda }) {
  * a legenda do mapa: só o que está desenhado agora. É consulta, não notícia: pequena, translúcida, sem borda e em cinza, para
  * não disputar o olhar com o painel e com o mapa (correção: "pode ser menor e mais discreta")
  */
-function Legenda({ itens }: { itens: ItemLegenda[] }) {
+function Legenda({ itens, tempoNuvens }: { itens: ItemLegenda[]; tempoNuvens: TempoNuvens | null }) {
   return (
     <div className="absolute rounded-lg bg-card/80 px-2 py-1.5 shadow-control backdrop-blur-sm" style={{ right: MARGEM, bottom: MARGEM + 16 }}>
       <p className="text-[10px] font-medium text-muted-foreground">No mapa</p>
+      {tempoNuvens && <TempoDasNuvens t={tempoNuvens} />}
       <ul className="mt-1 space-y-0.5">
         {itens.map((i) => (
           <li key={i} className="flex items-center gap-1.5 text-[10px] leading-tight text-muted-foreground">
@@ -543,6 +598,46 @@ function Legenda({ itens }: { itens: ItemLegenda[] }) {
           </li>
         ))}
       </ul>
+    </div>
+  )
+}
+
+interface TempoNuvens {
+  de: Date
+  ate: Date
+  indice: number
+  total: number
+  completo: boolean
+}
+
+/**
+ * de quando são as nuvens que passam no mapa: o intervalo das duas horas, fixo, e um ponto que anda com a imagem da vez. Um
+ * horário que trocasse a cada meio segundo piscaria; o ponto diz o mesmo sem ler. Enquanto as imagens mais velhas chegam, diz
+ * que está preparando.
+ */
+function TempoDasNuvens({ t }: { t: TempoNuvens }) {
+  const reduzir = useReducedMotion()
+  const fracao = t.total > 1 ? t.indice / (t.total - 1) : 1
+  return (
+    <div className="mt-1 pb-0.5">
+      <p className="text-[10px] leading-tight text-muted-foreground">
+        {t.completo && t.total > 1 ? (
+          <>
+            Nuvens das <span className="font-mono tabular-nums">{format(t.de, "HH:mm")}</span> às <span className="font-mono tabular-nums">{format(t.ate, "HH:mm")}</span>
+          </>
+        ) : (
+          <>
+            Nuvens das <span className="font-mono tabular-nums">{format(t.ate, "HH:mm")}</span>; preparando as das últimas horas
+          </>
+        )}
+      </p>
+      <div className="relative mt-1 h-px w-full bg-border">
+        <span
+          aria-hidden
+          className="absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary"
+          style={{ left: `${fracao * 100}%`, transition: reduzir ? undefined : "left 450ms ease-out" }}
+        />
+      </div>
     </div>
   )
 }

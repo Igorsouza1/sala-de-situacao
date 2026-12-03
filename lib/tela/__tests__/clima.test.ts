@@ -1,4 +1,5 @@
-import { chuvaDas24h, extremosDas24h, pontoDentro, type HoraWU } from "@/lib/tela/clima"
+import { chuvaDas24h, extremosDas24h, intervaloDeLeitura, type HoraWU } from "@/lib/tela/clima"
+import { pontoDentro } from "@/lib/tela/geo"
 
 // o acumulado do dia, como o Weather Underground manda (zera à meia-noite local; Campo Grande é UTC-4)
 const hora = (utc: string, total: number, alta = 25, baixa = 20): HoraWU => ({ obsTimeUtc: utc, metric: { precipTotal: total, tempHigh: alta, tempLow: baixa } })
@@ -37,5 +38,24 @@ describe("ponto dentro do município", () => {
     expect(pontoDentro([5, 5], quadrado)).toBe(false)
     expect(pontoDentro([12, 2], quadrado)).toBe(false)
     expect(pontoDentro([2, 2], { type: "GeometryCollection", geometries: [quadrado] })).toBe(true)
+  })
+})
+
+describe("cada estação lida a um intervalo que cabe na cota do mês", () => {
+  const HORA = 3600_000
+  const pedidosNoMes = (estacoes: number, cota: number) => estacoes * ((30 * 24 * HORA) / intervaloDeLeitura(estacoes, cota))
+
+  it("com 1500 por mês: 3 estações de 2 em 2 horas, 6 de 4 em 4", () => {
+    expect(intervaloDeLeitura(3, 1500)).toBe(2 * HORA)
+    expect(intervaloDeLeitura(6, 1500)).toBe(4 * HORA)
+  })
+
+  it("mais estações não estouram a cota: o intervalo cresce", () => {
+    for (const n of [1, 2, 3, 4, 5, 8, 12, 20]) expect(pedidosNoMes(n, 1500)).toBeLessThanOrEqual(1500 * 0.8)
+  })
+
+  it("nunca mais de uma leitura por hora, nem sem estação", () => {
+    expect(intervaloDeLeitura(1, 45_000)).toBe(HORA)
+    expect(intervaloDeLeitura(0, 1500)).toBeGreaterThanOrEqual(HORA)
   })
 })

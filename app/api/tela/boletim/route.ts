@@ -26,7 +26,7 @@ export async function GET(request: Request) {
         console.error('Previsão do tempo indisponível:', error)
         return null
       }),
-      buscarClima(regiao.centro, regiao.contorno, `regiao-${regiao.id}`).catch((error): EstacaoClima[] => {
+      buscarClima(regiao.centro, regiao.contorno).catch((error): EstacaoClima[] => {
         console.error('Estações do Weather Underground indisponíveis:', error)
         return []
       }),

@@ -46,6 +46,8 @@ export interface EstacaoClima {
   tMax24h: number | null
   tMin24h: number | null
   chuva24h: number | null
+  /** a intensidade da chuva na última leitura, em mm/h: está chovendo agora? null sem pluviômetro */
+  chuvaAgora: number | null
   /** de onde o vento vem agora, em graus (0 = norte, 90 = leste); null sem leitura */
   ventoDe: number | null
   /** a velocidade do vento agora, em km/h */
@@ -63,11 +65,21 @@ export interface DiaPrevisao {
   tMin: number | null
 }
 
+/** uma hora da previsão: a chuva que o modelo prevê entre `inicio` e uma hora depois */
+export interface HoraPrevisao {
+  /** AAAA-MM-DDTHH:00 no fuso da região: quando a hora começa */
+  inicio: string
+  chuvaMm: number
+  probabilidade: number | null
+}
+
 export interface PrevisaoTela {
   /** chuva somada nas últimas 24 horas, em mm (estimada pelo modelo do tempo) */
   chuva24h: number | null
   /** hoje e os próximos dias */
   dias: DiaPrevisao[]
+  /** as próximas horas, a partir da hora que está correndo (a primeira é a de agora) */
+  horas: HoraPrevisao[]
 }
 
 /** a classe de uma unidade de conservação, que dá a cor dela no mapa */
@@ -137,6 +149,8 @@ export interface Boletim {
 
 const SEGUNDOS_ABERTURA = 20
 const SEGUNDOS_CENA = 15
+/** a cena da chuva tem três cartões e as nuvens das últimas horas passando no mapa: fica mais tempo */
+const SEGUNDOS_TEMPO = 20
 /** leitura de estação mais velha que isso não descreve o rio de agora */
 const DIAS_ESTACAO = 30
 
@@ -195,6 +209,81 @@ export function previsao(dias: DiaPrevisao[] | null | undefined, hoje: Date): { 
   const primeiro = proximos.find(temChuva)
   if (primeiro) return { tom: "ok", frase: `Previsão de chuva ${diaDaPrevisao(primeiro.data, hoje)}: ${mm(primeiro.chuvaMm)}` }
   return { tom: "ok", frase: "Sem previsão de chuva nos próximos dias" }
+}
+
+/** a hora "tem chuva" quando o modelo prevê pelo menos meio milímetro e acha provável (ou não diz a chance) */
+const horaComChuva = (h: HoraPrevisao) => h.chuvaMm >= 0.5 && (h.probabilidade == null || h.probabilidade >= 50)
+/** a chuva de uma hora que já é forte (o INMET chama de forte de 10 mm/h para cima) */
+const CHUVA_FORTE_HORA = 10
+/** até onde a tela olha hora a hora; depois disso, quem fala são os dias */
+export const HORAS_A_FRENTE = 12
+
+/**
+ * Vai chover nas próximas horas? A primeira chuva prevista e até quando ela vai: "Chuva prevista a partir das 15h", "Chuva forte
+ * prevista agora, até as 18h". Null sem a previsão por hora (aí quem responde é a dos dias).
+ */
+export function proximasHoras(horas: HoraPrevisao[] | null | undefined, hoje: Date): { tom: Tom; frase: string } | null {
+  if (!horas || horas.length === 0) return null
+  const janela = horas.slice(0, HORAS_A_FRENTE)
+  const i = janela.findIndex(horaComChuva)
+  if (i < 0) return { tom: "ok", frase: "Sem chuva prevista nas próximas horas" }
+  let j = i
+  while (j + 1 < janela.length && horaComChuva(janela[j + 1])) j++
+  const forte = janela.slice(i, j + 1).some((h) => h.chuvaMm >= CHUVA_FORTE_HORA)
+  const oQue = forte ? "Chuva forte prevista" : "Chuva prevista"
+  const tom: Tom = forte ? "atencao" : "ok"
+  // "as 15h", "a 1h", "a meia-noite"; e "as 2h de amanhã" quando passa da meia-noite
+  const hora = (iso: string) => {
+    const h = Number(iso.slice(11, 13))
+    if (h === 0) return { artigo: "a", texto: "meia-noite" }
+    const texto = `${h}h${differenceInCalendarDays(dia(iso), hoje) >= 1 ? " de amanhã" : ""}`
+    return { artigo: h === 1 ? "a" : "as", texto }
+  }
+  if (i === 0) {
+    if (j === janela.length - 1) return { tom, frase: `${oQue} agora e nas próximas horas` }
+    const fim = hora(janela[j + 1].inicio)
+    return { tom, frase: `${oQue} agora, até ${fim.artigo} ${fim.texto}` }
+  }
+  const inicio = hora(janela[i].inicio)
+  return { tom, frase: `${oQue} a partir d${inicio.artigo} ${inicio.texto}` }
+}
+
+/** a leitura da estação mais velha que isso não diz se está chovendo AGORA */
+const LEITURA_AGORA_MS = 30 * 60_000
+
+/** Está chovendo agora? Pelas estações: quantas medem chuva na leitura mais nova, entre as que têm leitura recente. */
+export function chuvaNasEstacoes(clima: EstacaoClima[], hoje: Date): { chovendo: number; lidas: number } {
+  const lidas = clima.filter((e) => e.chuvaAgora != null && hoje.getTime() - new Date(e.leituraEm).getTime() <= LEITURA_AGORA_MS)
+  return { chovendo: lidas.filter((e) => (e.chuvaAgora as number) > 0).length, lidas: lidas.length }
+}
+
+/** o que o satélite disse, já em frase (lib/tela/nuvens.ts, fraseDoSatelite), para a resposta de agora */
+export interface SateliteAgora {
+  tom: Tom
+  frase: string
+  /** a chuva provável cai dentro do município */
+  chuvaNoMunicipio: boolean
+}
+
+/**
+ * A resposta de "está chovendo?": as estações medem no chão; o satélite diz onde e o que vem chegando. A estação que mede chuva
+ * vale mais que o satélite (que é estimativa); o satélite cobre o município inteiro, onde não há estação.
+ */
+export function respostaAgora(
+  est: { chovendo: number; lidas: number },
+  sat: SateliteAgora | "carregando" | "sem-imagem" | null,
+): { tom: Tom; frase: string; apoio: string | null } {
+  const doSatelite = typeof sat === "object" && sat ? `Satélite: ${sat.frase.charAt(0).toLowerCase()}${sat.frase.slice(1)}` : sat === "carregando" ? "Procurando a imagem do satélite" : sat === "sem-imagem" ? "Sem imagem nova do satélite" : null
+  const tomSat: Tom = typeof sat === "object" && sat ? sat.tom : "ok"
+  if (est.chovendo > 0) {
+    const onde = est.lidas > 1 ? ` em ${est.chovendo} de ${est.lidas} estações` : " na estação do município"
+    return { tom: tomSat, frase: `Chovendo agora${onde}`, apoio: doSatelite }
+  }
+  if (typeof sat === "object" && sat?.chuvaNoMunicipio) {
+    return { tom: sat.tom, frase: sat.frase, apoio: est.lidas > 0 ? "Pelo satélite; as estações ainda não medem chuva" : "Pelo satélite" }
+  }
+  if (est.lidas === 0 && (typeof sat !== "object" || !sat)) return { tom: "neutro", frase: "Sem leitura de agora", apoio: doSatelite }
+  return { tom: tomSat, frase: "Não está chovendo", apoio: doSatelite }
 }
 
 /** cada dia da previsão numa linha curta: "Amanhã · 12 mm, chance alta · 31° e 22°" */
@@ -431,18 +520,19 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
 
   const cenas: Cena[] = []
 
-  if (d.previsao || d.clima.length) {
-    cenas.push({
-      id: "tempo",
-      titulo: "Chuva e previsão",
-      tom: piorTom(chuva.tom, prev.tom),
-      frase: chuva.frase,
-      fonte: d.clima.length ? "Estações do Weather Underground; previsão do Open-Meteo" : "Estimativa do modelo do tempo (Open-Meteo)",
-      linhas: (d.previsao?.dias ?? []).filter((x) => diasAtras(x.data, hoje) <= 0).slice(0, 4).map((x) => linhaDoDia(x, hoje)),
-      enquadrar: regiao,
-        segundos: SEGUNDOS_CENA,
-    })
-  }
+  // a cena da chuva vale o ano inteiro: na seca, "não chove e não vai chover" também é o que se quer saber
+  const horas = proximasHoras(d.previsao?.horas, hoje)
+  cenas.push({
+    id: "tempo",
+    titulo: "Chuva e previsão",
+    tom: piorTom(chuva.tom, prev.tom, horas?.tom ?? "neutro"),
+    frase: chuva.frase,
+    // numa linha só: a barra não tem espaço para duas
+    fonte: `${d.clima.length ? "Weather Underground" : "Modelo do tempo"}, Open-Meteo e satélite GOES (NOAA, pela NASA)`,
+    linhas: (d.previsao?.dias ?? []).filter((x) => diasAtras(x.data, hoje) <= 0).slice(0, 4).map((x) => linhaDoDia(x, hoje)),
+    enquadrar: regiao,
+    segundos: SEGUNDOS_TEMPO,
+  })
 
   const c = contarFocos(d.focos, hoje)
   if (c.mes > 0) {

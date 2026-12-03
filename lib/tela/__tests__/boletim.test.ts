@@ -1,5 +1,9 @@
 import {
   chuva24h,
+  chuvaNasEstacoes,
+  proximasHoras,
+  respostaAgora,
+  type HoraPrevisao,
   contarFocos,
   desatualizado,
   diaDaPrevisao,
@@ -126,16 +130,17 @@ describe("montarBoletim", () => {
     expect(b.cenas[0]).toMatchObject({ id: "abertura", titulo: "Bonito agora", enquadrar: BBOX })
   })
 
-  it("assunto sem novidade não vira cena, só linha da abertura", () => {
+  it("assunto sem novidade não vira cena, só linha da abertura; a chuva vale o ano inteiro", () => {
     const b = montarBoletim(base(), HOJE)
-    expect(b.cenas.map((c) => c.id)).toEqual(["abertura"])
+    expect(b.cenas.map((c) => c.id)).toEqual(["abertura", "tempo"])
+    expect(b.cenas[1].segundos).toBe(20)
     expect(b.manchetes.map((m) => m.assunto)).toEqual(["focos", "desmatamento"])
   })
 
   it("o mais grave vai primeiro e o mapa enquadra os focos", () => {
     const b = montarBoletim(base({
       focos: [foco("2026-12-03", "MS-123")],
-      previsao: { chuva24h: 0, dias: [{ data: "2026-12-04", chuvaMm: 0, probabilidade: 0, tMax: 34, tMin: 23 }] },
+      previsao: { chuva24h: 0, dias: [{ data: "2026-12-04", chuvaMm: 0, probabilidade: 0, tMax: 34, tMin: 23 }], horas: [] },
     }), HOJE)
     expect(b.cenas.map((c) => c.id)).toEqual(["abertura", "focos", "tempo"])
     const focos = b.cenas[1]
@@ -154,7 +159,7 @@ describe("montarBoletim", () => {
 
 describe("últimas 24 horas (a abertura)", () => {
   const alerta24 = (data: string, ha: number): AlertaTela => ({ id: data, ha, data, centro: [-56.5, -21], geometria: null })
-  const chuva = (mm: number | null) => ({ chuva24h: mm, dias: [] })
+  const chuva = (mm: number | null) => ({ chuva24h: mm, dias: [], horas: [] })
 
   it("dia calmo: o que aconteceu primeiro, o que não aconteceu junto numa frase só", () => {
     const r = ultimas24h(base({ previsao: chuva(9.6) }), HOJE)
@@ -185,7 +190,7 @@ describe("últimas 24 horas (a abertura)", () => {
 
   it("a chuva medida nas estações vale mais que a estimada, e diz o maior registro", () => {
     const est = (id: string, chuva: number | null): EstacaoClima => ({
-      id, ponto: [-56.5, -21], temperatura: 27, tMax24h: 31, tMin24h: 21, chuva24h: chuva, ventoDe: null, ventoKmh: null, leituraEm: HOJE.toISOString(),
+      id, ponto: [-56.5, -21], temperatura: 27, tMax24h: 31, tMin24h: 21, chuva24h: chuva, chuvaAgora: null, ventoDe: null, ventoKmh: null, leituraEm: HOJE.toISOString(),
     })
     const r = ultimas24h(base({ previsao: chuva(9.6), clima: [est("a", 0.8), est("b", 8), est("c", null)] }), HOJE)
     expect(r.frase).toBe("Choveu até 8 mm. Nenhum foco de calor e nenhum alerta de desmatamento.")
@@ -222,6 +227,19 @@ describe("leitura do Open-Meteo", () => {
     // 12h de ontem fica de fora (exatamente 24 h atrás); 13h de ontem e 12h de hoje entram; 13h de hoje ainda não terminou
     expect(r.chuva24h).toBe(3.5)
     expect(r.dias).toEqual([{ data: "2026-12-03", chuvaMm: 3, probabilidade: 40, tMax: 31, tMin: 21 }])
+  })
+
+  it("as próximas horas começam na hora que está correndo, com a hora local em que cada uma começa", () => {
+    // 12h30 locais: a hora "13:00" (chuva das 12h às 13h) ainda corre; a "12:00" já terminou
+    const agora = new Date(Date.UTC(2026, 11, 3, 16, 30, 0))
+    const r = lerResposta({
+      utc_offset_seconds: -4 * 3600,
+      hourly: { time: ["2026-12-03T12:00", "2026-12-03T13:00", "2026-12-03T14:00"], precipitation: [1, 0.2, null], precipitation_probability: [90, 30, 80] },
+    }, agora)
+    expect(r.horas).toEqual([
+      { inicio: "2026-12-03T12:00", chuvaMm: 0.2, probabilidade: 30 },
+      { inicio: "2026-12-03T13:00", chuvaMm: 0, probabilidade: 80 },
+    ])
   })
 })
 
@@ -265,5 +283,75 @@ describe("a ordem das estações no painel", () => {
   it("é a do mapa: da esquerda (oeste) para a direita (leste)", () => {
     const e = (id: string, lon: number) => ({ id, ponto: [lon, -21] as [number, number] })
     expect(daEsquerdaParaDireita([e("cidade", -56.48), e("leste", -56.3), e("oeste", -56.7)]).map((x) => x.id)).toEqual(["oeste", "cidade", "leste"])
+  })
+})
+
+describe("vai chover nas próximas horas?", () => {
+  // as horas a partir das 12h de 3/12
+  const horas = (mm: number[], prob: (number | null)[] = []): HoraPrevisao[] =>
+    mm.map((v, i) => ({ inicio: `2026-12-03T${String(12 + i).padStart(2, "0")}:00`, chuvaMm: v, probabilidade: prob[i] ?? 80 }))
+
+  it("sem a previsão por hora, quem responde são os dias", () => {
+    expect(proximasHoras([], HOJE)).toBeNull()
+  })
+
+  it("diz a partir de quando", () => {
+    expect(proximasHoras(horas([0, 0, 0, 2, 3, 0]), HOJE)).toEqual({ tom: "ok", frase: "Chuva prevista a partir das 15h" })
+  })
+
+  it("chuva que já começa: até quando, ou o tempo todo", () => {
+    expect(proximasHoras(horas([1, 2, 0]), HOJE)).toEqual({ tom: "ok", frase: "Chuva prevista agora, até as 14h" })
+    expect(proximasHoras(horas([1, 2, 3]), HOJE)).toEqual({ tom: "ok", frase: "Chuva prevista agora e nas próximas horas" })
+  })
+
+  it("chuva de 10 mm numa hora é forte e pede atenção", () => {
+    expect(proximasHoras(horas([0, 12, 4, 0]), HOJE)).toEqual({ tom: "atencao", frase: "Chuva forte prevista a partir das 13h" })
+  })
+
+  it("chance baixa ou garoa não contam", () => {
+    expect(proximasHoras(horas([3, 0.2, 0], [20, 90, 90]), HOJE)).toEqual({ tom: "ok", frase: "Sem chuva prevista nas próximas horas" })
+  })
+
+  it("passando da meia-noite", () => {
+    const h = (inicio: string, mm: number): HoraPrevisao => ({ inicio, chuvaMm: mm, probabilidade: 90 })
+    expect(proximasHoras([h("2026-12-03T23:00", 0), h("2026-12-04T00:00", 0), h("2026-12-04T01:00", 0), h("2026-12-04T02:00", 4)], HOJE)?.frase).toBe("Chuva prevista a partir das 2h de amanhã")
+    expect(proximasHoras([h("2026-12-03T23:00", 0), h("2026-12-04T00:00", 4)], HOJE)?.frase).toBe("Chuva prevista a partir da meia-noite")
+    expect(proximasHoras([h("2026-12-03T23:00", 4), h("2026-12-04T00:00", 4), h("2026-12-04T01:00", 0)], HOJE)?.frase).toBe("Chuva prevista agora, até a 1h de amanhã")
+  })
+})
+
+describe("está chovendo agora?", () => {
+  const est = (id: string, agora: number | null, minutosAtras = 5): EstacaoClima => ({
+    id, ponto: [-56.5, -21], temperatura: 27, tMax24h: 31, tMin24h: 21, chuva24h: 0, chuvaAgora: agora, ventoDe: null, ventoKmh: null,
+    leituraEm: new Date(HOJE.getTime() - minutosAtras * 60_000).toISOString(),
+  })
+
+  it("conta as estações que medem chuva, entre as que têm leitura recente e pluviômetro", () => {
+    expect(chuvaNasEstacoes([est("a", 2.4), est("b", 0), est("c", null), est("d", 5, 50)], HOJE)).toEqual({ chovendo: 1, lidas: 2 })
+  })
+
+  const satelite = (frase: string, chuvaNoMunicipio: boolean, tom: "ok" | "atencao" | "crit" = "ok") => ({ tom, frase, chuvaNoMunicipio })
+
+  it("a estação que mede chuva responde primeiro; o satélite diz o resto", () => {
+    expect(respostaAgora({ chovendo: 2, lidas: 3 }, satelite("Chuva forte provável no norte do município", true, "atencao"))).toEqual({
+      tom: "atencao", frase: "Chovendo agora em 2 de 3 estações", apoio: "Satélite: chuva forte provável no norte do município",
+    })
+    expect(respostaAgora({ chovendo: 1, lidas: 1 }, "carregando")).toMatchObject({ frase: "Chovendo agora na estação do município", apoio: "Procurando a imagem do satélite" })
+  })
+
+  it("chuva onde não há estação: o satélite responde, dito como estimativa", () => {
+    expect(respostaAgora({ chovendo: 0, lidas: 3 }, satelite("Chuva provável no sul do município", true))).toEqual({
+      tom: "ok", frase: "Chuva provável no sul do município", apoio: "Pelo satélite; as estações ainda não medem chuva",
+    })
+  })
+
+  it("não chove: o satélite conta o que vem chegando", () => {
+    expect(respostaAgora({ chovendo: 0, lidas: 2 }, satelite("Nuvem de chuva forte a oeste do município, vindo para cá", false, "atencao"))).toEqual({
+      tom: "atencao", frase: "Não está chovendo", apoio: "Satélite: nuvem de chuva forte a oeste do município, vindo para cá",
+    })
+  })
+
+  it("sem estação e sem satélite, não inventa", () => {
+    expect(respostaAgora({ chovendo: 0, lidas: 0 }, "sem-imagem")).toEqual({ tom: "neutro", frase: "Sem leitura de agora", apoio: "Sem imagem nova do satélite" })
   })
 })
