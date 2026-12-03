@@ -1,4 +1,4 @@
-import { chuvaDas24h, extremosDas24h, nomeDaEstacao, pontoDentro, type HoraWU } from "@/lib/tela/clima"
+import { chuvaDas24h, extremosDas24h, pontoDentro, type HoraWU } from "@/lib/tela/clima"
 
 // o acumulado do dia, como o Weather Underground manda (zera à meia-noite local; Campo Grande é UTC-4)
 const hora = (utc: string, total: number, alta = 25, baixa = 20): HoraWU => ({ obsTimeUtc: utc, metric: { precipTotal: total, tempHigh: alta, tempLow: baixa } })
@@ -27,17 +27,6 @@ describe("chuva medida nas últimas 24 horas", () => {
 
   it("máxima e mínima só das últimas 24 horas", () => {
     expect(extremosDas24h(horas, agora)).toEqual({ tMax: 28.2, tMin: 20 })
-  })
-})
-
-describe("nome da estação", () => {
-  const sede: [number, number] = [-56.486, -21.128]
-  // o nome curto não leva rumo: "16 km N" era lido como vento
-  it("a da cidade e as de fora, pela distância e pelo rumo", () => {
-    expect(nomeDaEstacao([-56.4736, -21.1317], sede)).toEqual({ nome: "Na cidade", curto: "Cidade" })
-    expect(nomeDaEstacao([-56.516, -20.9827], sede)).toEqual({ nome: "16 km ao norte da cidade", curto: "A 16 km" })
-    expect(nomeDaEstacao([-56.4494, -21.1774], sede)).toEqual({ nome: "7 km a sudeste da cidade", curto: "A 7 km" })
-    expect(nomeDaEstacao([-56.5, -21], null).curto).toBe("Estação")
   })
 })
 

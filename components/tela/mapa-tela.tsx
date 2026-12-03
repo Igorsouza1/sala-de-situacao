@@ -9,7 +9,7 @@ import type { FeatureCollection, Geometry } from "geojson"
 import { STATIC_STYLES } from "@/components/map/helpers/basemaps"
 import type { Bbox } from "@/lib/tela/boletim"
 
-// O mapa da tela: o satélite suave (o padrão do mapa principal, DESIGN.md 13) no mapa inteiro, o contorno do município por cima e
+// O mapa da tela: o satélite suave (o padrão do mapa principal, DESIGN.md 13) no mapa inteiro, os vizinhos num tracejado leve, o contorno do município por cima e
 // TUDO o que a tela tem para mostrar, o tempo todo: focos, alertas, estações e a chuva. O recente vem cheio; o mais velho, claro.
 // Ninguém mexe nele: sem controles, sem arrastar; a cada cena ele só voa até o enquadramento novo, devagar (DESIGN.md 8.4).
 
@@ -81,6 +81,8 @@ const recente = ["get", "recente"] as maplibregl.ExpressionSpecification
 
 export interface MapaTelaProps {
   contorno: Geometry | null
+  /** os limites dos municípios vizinhos, em linhas */
+  vizinhos: Geometry | null
   enquadrar: Bbox
   focos: PontoMapa[]
   alertas: AreaMapa[]
@@ -89,13 +91,13 @@ export interface MapaTelaProps {
   folga: Folga
 }
 
-export function MapaTela({ contorno, enquadrar, focos, alertas, marcas, folga }: MapaTelaProps) {
+export function MapaTela({ contorno, vizinhos, enquadrar, focos, alertas, marcas, folga }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
   // os dados mais novos: quando o estilo termina de carregar, desenha o que já chegou
-  const atuais = useRef({ focos, alertas, contorno })
-  atuais.current = { focos, alertas, contorno }
+  const atuais = useRef({ focos, alertas, contorno, vizinhos })
+  atuais.current = { focos, alertas, contorno, vizinhos }
 
   const aplicar = (m: maplibregl.Map) => {
     const d = atuais.current
@@ -103,6 +105,7 @@ export function MapaTela({ contorno, enquadrar, focos, alertas, marcas, folga }:
     fonte("focos")?.setData(focosFC(d.focos))
     fonte("alertas")?.setData(alertasFC(d.alertas))
     if (d.contorno) fonte("contorno")?.setData(d.contorno)
+    fonte("vizinhos")?.setData(d.vizinhos ?? vazio)
   }
 
   useEffect(() => {
@@ -119,7 +122,16 @@ export function MapaTela({ contorno, enquadrar, focos, alertas, marcas, folga }:
     mapa.current = m
     m.on("load", () => {
       const c = cores()
-      for (const id of ["contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
+      for (const id of ["vizinhos", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
+      // os municípios vizinhos: tracejado branco, fino e meio apagado, embaixo de tudo. Diz onde o município acaba e o que vem
+      // depois sem competir com o contorno (o trecho colado nele não vem: lerVizinhosTela)
+      m.addLayer({
+        id: "vizinhos",
+        type: "line",
+        source: "vizinhos",
+        layout: { "line-cap": "round" },
+        paint: { "line-color": c.card, "line-width": 1.5, "line-opacity": 0.6, "line-dasharray": [3, 3] },
+      })
       // contorno do município: fio branco com uma sombra escura por fora, para ser visto sobre o mato e sobre o campo, de longe
       m.addLayer({ id: "contorno-sombra", type: "line", source: "contorno", paint: { "line-color": c.foreground, "line-width": 7, "line-opacity": 0.35, "line-blur": 3 } })
       m.addLayer({ id: "contorno", type: "line", source: "contorno", paint: { "line-color": c.card, "line-width": 2.5 } })
@@ -156,7 +168,7 @@ export function MapaTela({ contorno, enquadrar, focos, alertas, marcas, folga }:
   useEffect(() => {
     if (mapa.current && pronto.current) aplicar(mapa.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focos, alertas, contorno])
+  }, [focos, alertas, contorno, vizinhos])
 
   // as etiquetas: o MapLibre segura a caixa no ponto; o React desenha dentro dela
   const [caixas, setCaixas] = useState<Record<string, HTMLElement>>({})

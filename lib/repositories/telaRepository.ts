@@ -72,6 +72,45 @@ export async function lerAreaTela(regiaoId: number): Promise<AreaTela | null> {
   }
 }
 
+/**
+ * Os limites dos municípios vizinhos (monitoramento.municipios, migration 0016), só como linhas, para o traço leve do entorno.
+ * Vão só os pedaços que a TV pode mostrar: perto da área (uma janela de 60% do tamanho dela para cada lado) e fora da faixa de
+ * 300 m em volta dela, porque ali quem fala é o contorno do município (as duas malhas não batem ponto a ponto, e o tracejado
+ * ficaria tremendo ao lado do fio branco). Simplificado a ~100 m, com 4 casas: ~68 KB para os 7 vizinhos de Bonito.
+ */
+export async function lerVizinhosTela(regiaoId: number): Promise<Geometry | null> {
+  const r = await db.execute<{ linhas: Geometry | null }>(sql`
+    WITH a AS (SELECT ${areaLimpa(regiaoId)} AS g),
+    j AS (
+      SELECT a.g,
+        ST_Expand(ST_Envelope(a.g), 0.6 * GREATEST(ST_XMax(a.g) - ST_XMin(a.g), ST_YMax(a.g) - ST_YMin(a.g))) AS janela,
+        ST_Buffer(ST_SimplifyPreserveTopology(a.g, 0.0003), 0.003) AS perto
+      FROM a WHERE a.g IS NOT NULL AND NOT ST_IsEmpty(a.g)
+    ),
+    proprio AS (
+      SELECT translate(lower(metadata->'identity'->>'municipio'), 'íáâãéêóôõúç', 'iaaaeeooouc') AS nome
+      FROM monitoramento.regioes WHERE id = ${regiaoId}
+    ),
+    bordas AS (
+      SELECT m.cd_mun, ST_Intersection(ST_SimplifyPreserveTopology(ST_Boundary(m.geom), 0.001), j.janela) AS g
+      FROM monitoramento.municipios m CROSS JOIN j LEFT JOIN proprio p ON true
+      WHERE m.geom && j.janela
+        AND (p.nome IS NULL OR translate(lower(m.nome), 'íáâãéêóôõúç', 'iaaaeeooouc') <> p.nome)
+    ),
+    -- a divisa entre dois vizinhos vem nos dois: fica só uma vez (desenhada duas, os traços se desencontram e a linha parece cheia)
+    unicas AS (
+      SELECT COALESCE(ST_Difference(b.g, (SELECT ST_Buffer(ST_Union(o.g), 0.002) FROM bordas o WHERE o.cd_mun < b.cd_mun)), b.g) AS g
+      FROM bordas b
+    ),
+    linhas AS (SELECT ST_Difference(u.g, j.perto) AS g FROM unicas u CROSS JOIN j)
+    -- os pedaços emendados: o tracejado corre sem recomeçar a cada pedaço
+    SELECT ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(ST_Collect(g), 2)), 4)::json AS linhas
+    FROM linhas WHERE NOT ST_IsEmpty(g)
+  `)
+  const linhas = r.rows[0]?.linhas
+  return linhas && "coordinates" in linhas && linhas.coordinates.length > 0 ? linhas : null
+}
+
 export async function lerFocosTela(regiaoId: number): Promise<FocoTela[]> {
   const r = await db.execute<{ lat: number; lon: number; data: string; hora: string | null; cod_imovel: string | null }>(sql`
     WITH a AS (SELECT ${areaLimpa(regiaoId)} AS g)

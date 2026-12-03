@@ -1,6 +1,6 @@
 import { apiError, apiSuccess } from '@/lib/api/responses'
 import { resolveEnvironmentalReadScope } from '@/lib/api/environmental-read-scope'
-import { lerAlertasTela, lerAreaTela, lerEstacoesTela, lerFocosTela } from '@/lib/repositories/telaRepository'
+import { lerAlertasTela, lerAreaTela, lerEstacoesTela, lerFocosTela, lerVizinhosTela } from '@/lib/repositories/telaRepository'
 import { buscarPrevisao } from '@/lib/tela/previsao'
 import { buscarClima } from '@/lib/tela/clima'
 import type { DadosTela, EstacaoClima, PrevisaoTela } from '@/lib/tela/boletim'
@@ -18,7 +18,7 @@ export async function GET(request: Request) {
     const regiao = await lerAreaTela(regiaoId)
     if (!regiao) return apiError('Região não encontrada.', 404)
 
-    const [focos, alertas, estacoes, previsao, clima] = await Promise.all([
+    const [focos, alertas, estacoes, previsao, clima, vizinhos] = await Promise.all([
       lerFocosTela(regiaoId),
       lerAlertasTela(regiaoId),
       lerEstacoesTela(regiaoId, regiao.organizationId),
@@ -30,10 +30,15 @@ export async function GET(request: Request) {
         console.error('Estações do Weather Underground indisponíveis:', error)
         return []
       }),
+      // o entorno é só contexto: sem a tabela (migration 0016) ou com erro, o mapa fica sem os vizinhos e o resto vai
+      lerVizinhosTela(regiaoId).catch((error): null => {
+        console.error('Municípios vizinhos indisponíveis:', error)
+        return null
+      }),
     ])
 
     const dados: DadosTela = {
-      regiao: { id: regiao.id, nome: regiao.nome, uf: regiao.uf, brasaoUrl: regiao.brasaoUrl, bbox: regiao.bbox, centro: regiao.centro, contorno: regiao.contorno },
+      regiao: { id: regiao.id, nome: regiao.nome, uf: regiao.uf, brasaoUrl: regiao.brasaoUrl, bbox: regiao.bbox, centro: regiao.centro, contorno: regiao.contorno, vizinhos },
       focos,
       alertas,
       estacoes,

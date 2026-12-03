@@ -93,7 +93,8 @@ function Cartao({ titulo, icone: Icone, tom, children, ordem, compacto = false }
       <div className="flex items-center gap-2">
         <IconeAssunto icone={Icone} />
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">{titulo}</h3>
-        {tom && <Estado tom={tom} />}
+        {/* na TV o selo só aparece quando há o que avisar: "Tudo certo" em todo cartão calmo não dizia nada */}
+        {tom && tom !== "ok" && <Estado tom={tom} />}
       </div>
       {/* 12 px entre o título e o conteúdo (6.3); na abertura, que lista todos os assuntos, 8 */}
       <div className={compacto ? "mt-2" : "mt-3"}>{children}</div>
@@ -125,7 +126,7 @@ function Numero({ valor, unidade, legenda }: { valor: string; unidade?: string; 
 }
 
 /** barras com o valor em cima e o rótulo embaixo, como o gráfico do Fogo Mensal */
-function Barras({ itens, cor, altura = 72 }: { itens: { rotulo: string; valor: number; texto: string; destaque?: boolean }[]; cor: string; altura?: number }) {
+function Barras({ itens, cor, altura = 72 }: { itens: { rotulo?: string; valor: number; texto: string; destaque?: boolean }[]; cor: string; altura?: number }) {
   const max = Math.max(1, ...itens.map((i) => i.valor))
   const reduzir = useReducedMotion()
   return (
@@ -142,7 +143,7 @@ function Barras({ itens, cor, altura = 72 }: { itens: { rotulo: string; valor: n
               transition={{ duration: 0.5, delay: 0.3 + k * 0.05, ease: [0.2, 0.8, 0.2, 1] }}
             />
           </div>
-          <span className={`mt-1.5 truncate text-xs ${i.destaque ? "font-medium text-foreground" : "text-muted-foreground"}`}>{i.rotulo}</span>
+          {i.rotulo && <span className={`mt-1.5 truncate text-xs ${i.destaque ? "font-medium text-foreground" : "text-muted-foreground"}`}>{i.rotulo}</span>}
         </div>
       ))}
     </div>
@@ -239,7 +240,8 @@ function Temperaturas({ dados }: { dados: DadosTela }) {
     <Cartao titulo="Temperatura agora" icone={Thermometer} ordem={1} compacto>
       <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${lidas.length}, minmax(0, 1fr))` }}>
         {lidas.map((e) => (
-          // como o placar (correção: "o mesmo para a temperatura agora"): número grande e centrado na coluna, o resto pequeno embaixo
+          // como o placar (correção: "o mesmo para a temperatura agora"): número grande e centrado na coluna, o vento pequeno embaixo.
+          // Sem nome (C41): o número se liga ao círculo da estação no mapa pelo valor, pela cor e pela ordem (oeste para leste)
           <div key={e.id} className="flex min-w-0 flex-col items-center text-center">
             {/* a amostra fica junto do número que ela pinta (C40), por fora dele: o número fica no centro da coluna; é a cor do
                 círculo desta estação no mapa, mais quente, mais vermelho */}
@@ -251,7 +253,6 @@ function Temperaturas({ dados }: { dados: DadosTela }) {
               />
               <span className="font-mono text-3xl font-medium tabular-nums leading-none tracking-tight">{grau(e.temperatura as number)}</span>
             </p>
-            <p className="mt-1 w-full truncate text-[10px] leading-tight text-muted-foreground">{e.curto}</p>
             <Vento de={e.ventoDe} kmh={e.ventoKmh} />
           </div>
         ))}
@@ -275,7 +276,7 @@ function Vento({ de, kmh }: { de: number | null; kmh: number | null }) {
   const v = vento(de, kmh)
   if (!v) return null
   return (
-    <p className="mt-0.5 flex max-w-full items-center justify-center gap-1 text-[10px] leading-tight text-muted-foreground" aria-label={v.rumo ? `Vento ${v.rumo}, ${v.texto}` : `Vento: ${v.texto}`}>
+    <p className="mt-1 flex max-w-full items-center justify-center gap-1 text-[10px] leading-tight text-muted-foreground" aria-label={v.rumo ? `Vento ${v.rumo}, ${v.texto}` : `Vento: ${v.texto}`}>
       {v.giro != null && (
         <ArrowUp
           aria-hidden
@@ -302,12 +303,12 @@ function CenaTempo({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
       {maisChuva ? (
         <Cartao titulo="Chuva medida nas últimas 24 horas" icone={CloudRain} tom={c.tom} ordem={0}>
           {(maisChuva.chuva24h as number) < 0.2 ? (
-            <Frase frase="Não choveu" apoio={medidas.length > 1 ? `Em nenhuma das ${medidas.length} estações` : maisChuva.nome} />
+            <Frase frase="Não choveu" apoio={medidas.length > 1 ? `Em nenhuma das ${medidas.length} estações` : "Na estação do município"} />
           ) : (
             <Numero
               valor={num(maisChuva.chuva24h as number)}
               unidade="mm"
-              legenda={medidas.length > 1 ? `o maior registro, ${maisChuva.nome.charAt(0).toLowerCase()}${maisChuva.nome.slice(1)}` : maisChuva.nome}
+              legenda={medidas.length > 1 ? `o maior registro entre ${medidas.length} estações` : "medido na estação do município"}
             />
           )}
           {medidas.length > 1 && (
@@ -315,9 +316,10 @@ function CenaTempo({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
               <Barras
                 cor="var(--color-water)"
                 altura={48}
+                // sem nome (C41): cada barra é um círculo do mapa, na mesma ordem (oeste para leste) e com o mesmo valor
                 itens={daEsquerdaParaDireita(medidas).map((e) => {
                   const v = e.chuva24h as number
-                  return { rotulo: e.curto, valor: v, texto: v >= 0.2 ? `${num(v)} mm` : "seco", destaque: v > 0 && e.id === maisChuva.id }
+                  return { valor: v, texto: v >= 0.2 ? `${num(v)} mm` : "seco", destaque: v > 0 && e.id === maisChuva.id }
                 })}
               />
             </div>

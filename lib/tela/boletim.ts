@@ -41,10 +41,6 @@ export interface EstacaoTela {
 /** uma estação de tempo do município (Weather Underground): temperatura agora e chuva medida nas últimas 24 horas */
 export interface EstacaoClima {
   id: string
-  /** "Na cidade" ou "17 km ao norte da cidade" */
-  nome: string
-  /** "Cidade" ou "17 km N", para o gráfico */
-  curto: string
   ponto: [number, number]
   temperatura: number | null
   tMax24h: number | null
@@ -76,7 +72,11 @@ export interface PrevisaoTela {
 
 export interface DadosTela {
   /** a área que a tela mostra: o município da região (Bonito), não a região inteira */
-  regiao: { id: number; nome: string; uf: string | null; brasaoUrl: string | null; bbox: Bbox; centro: [number, number]; contorno: Geometry | null }
+  regiao: {
+    id: number; nome: string; uf: string | null; brasaoUrl: string | null; bbox: Bbox; centro: [number, number]; contorno: Geometry | null
+    /** os limites dos municípios vizinhos, em linhas, sem o trecho colado no contorno; null sem a tabela ou sem vizinho */
+    vizinhos: Geometry | null
+  }
   focos: FocoTela[]
   alertas: AlertaTela[]
   estacoes: EstacaoTela[]
@@ -147,13 +147,27 @@ export function diaDaPrevisao(iso: string, hoje: Date): string {
 
 // ── Chuva ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * A régua da chuva no dia, a mesma para a que caiu e para a prevista: até 25 mm é chuva comum; de 25 a 50, volumosa (atenção);
+ * de 50 para cima, forte (crítico), o ponto em que o INMET começa a alertar por acumulado no dia. "Forte" de verdade é medida
+ * por hora; no total do dia, 22 mm é chuva moderada.
+ */
+const CHUVA_VOLUMOSA = 25
+const CHUVA_FORTE = 50
+
+export function forcaDaChuva(v: number): { tom: Tom; nome: "volumosa" | "forte" } | null {
+  if (v >= CHUVA_FORTE) return { tom: "crit", nome: "forte" }
+  if (v >= CHUVA_VOLUMOSA) return { tom: "atencao", nome: "volumosa" }
+  return null
+}
+
 export function chuva24h(v: number | null | undefined): { tom: Tom; frase: string } {
   if (v == null || !Number.isFinite(v)) return { tom: "neutro", frase: "Sem leitura de chuva" }
   if (v < 0.2) return { tom: "ok", frase: "Não choveu nas últimas 24 horas" }
+  const f = forcaDaChuva(v)
+  if (f) return { tom: f.tom, frase: `Chuva ${f.nome} nas últimas 24 horas: ${mm(v)}` }
   if (v < 5) return { tom: "ok", frase: `Chuva fraca nas últimas 24 horas: ${mm(v)}` }
-  if (v < 25) return { tom: "ok", frase: `Choveu ${mm(v)} nas últimas 24 horas` }
-  if (v < 50) return { tom: "atencao", frase: `Chuva forte nas últimas 24 horas: ${mm(v)}` }
-  return { tom: "crit", frase: `Chuva muito forte nas últimas 24 horas: ${mm(v)}` }
+  return { tom: "ok", frase: `Choveu ${mm(v)} nas últimas 24 horas` }
 }
 
 /** um dia "tem chuva" quando o modelo prevê pelo menos 1 mm e acha provável (ou não diz a chance) */
@@ -162,8 +176,11 @@ const temChuva = (d: DiaPrevisao) => d.chuvaMm >= 1 && (d.probabilidade == null 
 export function previsao(dias: DiaPrevisao[] | null | undefined, hoje: Date): { tom: Tom; frase: string } {
   if (!dias || dias.length === 0) return { tom: "neutro", frase: "Sem previsão do tempo" }
   const proximos = dias.filter((d) => diasAtras(d.data, hoje) <= 0).slice(0, 4)
-  const forte = proximos.find((d) => d.chuvaMm >= 20 && temChuva(d))
-  if (forte) return { tom: "atencao", frase: `Chuva forte prevista ${diaDaPrevisao(forte.data, hoje)}: ${mm(forte.chuvaMm)}` }
+  // o dia mais grave primeiro: chuva forte em qualquer dia vem antes de volumosa num dia mais perto
+  const grave = proximos.find((d) => temChuva(d) && forcaDaChuva(d.chuvaMm)?.nome === "forte")
+    ?? proximos.find((d) => temChuva(d) && forcaDaChuva(d.chuvaMm))
+  const f = grave && forcaDaChuva(grave.chuvaMm)
+  if (grave && f) return { tom: f.tom, frase: `Chuva ${f.nome} prevista ${diaDaPrevisao(grave.data, hoje)}: ${mm(grave.chuvaMm)}` }
   const primeiro = proximos.find(temChuva)
   if (primeiro) return { tom: "ok", frase: `Previsão de chuva ${diaDaPrevisao(primeiro.data, hoje)}: ${mm(primeiro.chuvaMm)}` }
   return { tom: "ok", frase: "Sem previsão de chuva nos próximos dias" }
@@ -335,7 +352,8 @@ export function ultimas24h(d: DadosTela, hoje: Date): { frase: string; placar: P
   else naoAconteceu.push("nenhum alerta de desmatamento")
   if (temChuvaLida) {
     const c = chuva24h(chuva)
-    aconteceu.push(chuva < 0.2 ? "não choveu" : c.tom === "ok" ? `choveu ${ate}${mm(chuva)}` : `chuva forte: ${ate}${mm(chuva)}`)
+    const f = forcaDaChuva(chuva)
+    aconteceu.push(chuva < 0.2 ? "não choveu" : f ? `chuva ${f.nome}: ${ate}${mm(chuva)}` : `choveu ${ate}${mm(chuva)}`)
   }
   const frases = [...aconteceu, ...(naoAconteceu.length ? [naoAconteceu.join(" e ")] : [])]
 

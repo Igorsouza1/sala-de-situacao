@@ -27,7 +27,7 @@ const BBOX: [number, number, number, number] = [-56.9, -21.4, -56.1, -20.5]
 const foco = (data: string, codImovel: string | null = null): FocoTela => ({ lat: -21, lon: -56.5, data, hora: "0412", codImovel })
 
 const base = (extra: Partial<DadosTela> = {}): DadosTela => ({
-  regiao: { id: 1, nome: "Bonito", uf: "MS", brasaoUrl: null, bbox: BBOX, centro: [-56.5, -21], contorno: null },
+  regiao: { id: 1, nome: "Bonito", uf: "MS", brasaoUrl: null, bbox: BBOX, centro: [-56.5, -21], contorno: null, vizinhos: null },
   focos: [],
   alertas: [],
   estacoes: [],
@@ -43,8 +43,9 @@ describe("chuva das últimas 24 horas", () => {
     expect(chuva24h(0)).toEqual({ tom: "ok", frase: "Não choveu nas últimas 24 horas" })
     expect(chuva24h(2.4).frase).toBe("Chuva fraca nas últimas 24 horas: 2,4 mm")
     expect(chuva24h(12).frase).toBe("Choveu 12 mm nas últimas 24 horas")
-    expect(chuva24h(31).tom).toBe("atencao")
-    expect(chuva24h(60).tom).toBe("crit")
+    expect(chuva24h(22)).toEqual({ tom: "ok", frase: "Choveu 22 mm nas últimas 24 horas" })
+    expect(chuva24h(31)).toEqual({ tom: "atencao", frase: "Chuva volumosa nas últimas 24 horas: 31 mm" })
+    expect(chuva24h(60)).toEqual({ tom: "crit", frase: "Chuva forte nas últimas 24 horas: 60 mm" })
   })
 })
 
@@ -62,8 +63,14 @@ describe("previsão", () => {
       { data: "2026-12-04", chuvaMm: 4, probabilidade: 60, tMax: 30, tMin: 21 },
       { data: "2026-12-05", chuvaMm: 35, probabilidade: 80, tMax: 27, tMin: 20 },
     ]
-    expect(previsao(dias, HOJE)).toEqual({ tom: "atencao", frase: "Chuva forte prevista no sábado: 35 mm" })
+    expect(previsao(dias, HOJE)).toEqual({ tom: "atencao", frase: "Chuva volumosa prevista no sábado: 35 mm" })
     expect(previsao(dias.slice(0, 2), HOJE)).toEqual({ tom: "ok", frase: "Previsão de chuva amanhã: 4 mm" })
+  })
+
+  it("a mesma régua da chuva que caiu: 22 mm é chuva comum, 50 é forte e vem antes da volumosa", () => {
+    const dia = (data: string, chuvaMm: number) => ({ data, chuvaMm, probabilidade: 80, tMax: 30, tMin: 21 })
+    expect(previsao([dia("2026-12-04", 22)], HOJE)).toEqual({ tom: "ok", frase: "Previsão de chuva amanhã: 22 mm" })
+    expect(previsao([dia("2026-12-04", 30), dia("2026-12-05", 55)], HOJE)).toEqual({ tom: "crit", frase: "Chuva forte prevista no sábado: 55 mm" })
   })
 
   it("chuva pouco provável não conta", () => {
@@ -178,7 +185,7 @@ describe("últimas 24 horas (a abertura)", () => {
 
   it("a chuva medida nas estações vale mais que a estimada, e diz o maior registro", () => {
     const est = (id: string, chuva: number | null): EstacaoClima => ({
-      id, nome: id, curto: id, ponto: [-56.5, -21], temperatura: 27, tMax24h: 31, tMin24h: 21, chuva24h: chuva, ventoDe: null, ventoKmh: null, leituraEm: HOJE.toISOString(),
+      id, ponto: [-56.5, -21], temperatura: 27, tMax24h: 31, tMin24h: 21, chuva24h: chuva, ventoDe: null, ventoKmh: null, leituraEm: HOJE.toISOString(),
     })
     const r = ultimas24h(base({ previsao: chuva(9.6), clima: [est("a", 0.8), est("b", 8), est("c", null)] }), HOJE)
     expect(r.frase).toBe("Choveu até 8 mm. Nenhum foco de calor e nenhum alerta de desmatamento.")

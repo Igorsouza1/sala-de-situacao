@@ -1,17 +1,18 @@
 // As estações de tempo do município, pelo Weather Underground (estações pessoais, PWS): temperatura agora e chuva MEDIDA nas
 // últimas 24 horas. Nada é salvo: a resposta fica em memória por uma hora (a TV busca de 10 em 10 minutos, o Weather Underground é
 // chamado no máximo uma vez por hora por município). A chave fica só no servidor (WU_API_KEY).
-// As partes puras (a conta das 24 horas, o nome da estação, o ponto dentro do município) são exportadas para o teste.
+// As partes puras (a conta das 24 horas, o ponto dentro do município) são exportadas para o teste. A estação não tem nome na tela
+// (DESIGN.md C41): o lugar dela é o círculo no mapa.
 import type { Geometry, Position } from "geojson"
 import type { EstacaoClima } from "./boletim"
 
 const API = "https://api.weather.com"
 const TEMPO_LIMITE_MS = 8000
 const VALIDADE_MS = 60 * 60_000
+/** quando alguma estação falhou (fora do ar, limite de pedidos), a lista incompleta vale pouco: tenta de novo logo */
+const VALIDADE_FALHA_MS = 5 * 60_000
 /** leitura mais velha que isso é estação desligada: não aparece */
 const LEITURA_MAX_MS = 3 * 3600_000
-/** a estação a menos disso da sede é "a da cidade" */
-const RAIO_CIDADE_KM = 3
 
 // ── Partes puras ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -63,23 +64,6 @@ export function distanciaKm(a: [number, number], b: [number, number]): number {
   const dLon = (b[0] - a[0]) * RAD
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * RAD) * Math.cos(b[1] * RAD) * Math.sin(dLon / 2) ** 2
   return 2 * 6371 * Math.asin(Math.sqrt(h))
-}
-
-const RUMOS = ["norte", "nordeste", "leste", "sudeste", "sul", "sudoeste", "oeste", "noroeste"] as const
-
-/** o nome que a pessoa entende: "Na cidade" ou "17 km ao norte da cidade" (o código da estação não diz nada a ninguém) */
-export function nomeDaEstacao(ponto: [number, number], sede: [number, number] | null): { nome: string; curto: string } {
-  if (!sede) return { nome: "Estação do tempo", curto: "Estação" }
-  const km = distanciaKm(sede, ponto)
-  if (km < RAIO_CIDADE_KM) return { nome: "Na cidade", curto: "Cidade" }
-  const y = Math.sin((ponto[0] - sede[0]) * RAD) * Math.cos(ponto[1] * RAD)
-  const x = Math.cos(sede[1] * RAD) * Math.sin(ponto[1] * RAD) - Math.sin(sede[1] * RAD) * Math.cos(ponto[1] * RAD) * Math.cos((ponto[0] - sede[0]) * RAD)
-  const graus = (Math.atan2(y, x) / RAD + 360) % 360
-  const rumo = RUMOS[Math.round(graus / 45) % 8]
-  const artigo = rumo === "norte" || rumo === "sul" ? "ao" : "a"
-  const n = Math.round(km)
-  // o curto não leva o rumo: "16 km N" era lido como direção do vento (o vento tem a sua própria seta)
-  return { nome: `${n} km ${artigo} ${rumo} da cidade`, curto: `A ${n} km` }
 }
 
 function dentroDoAnel(p: [number, number], anel: Position[]): boolean {
@@ -134,7 +118,7 @@ interface Horas {
   observations: HoraWU[]
 }
 
-const memoria = new Map<string, { em: number; estacoes: EstacaoClima[] }>()
+const memoria = new Map<string, { em: number; validade: number; estacoes: EstacaoClima[] }>()
 
 /**
  * As estações de tempo dentro do município, com a temperatura agora e a chuva das últimas 24 horas. Sem chave, devolve lista
@@ -144,7 +128,7 @@ export async function buscarClima(centro: [number, number], contorno: Geometry |
   const chave = process.env.WU_API_KEY
   if (!chave) return []
   const guardado = memoria.get(chaveMemoria)
-  if (guardado && Date.now() - guardado.em < VALIDADE_MS) return guardado.estacoes
+  if (guardado && Date.now() - guardado.em < guardado.validade) return guardado.estacoes
 
   const geo = `${centro[1].toFixed(4)},${centro[0].toFixed(4)}`
   // a sede: o ponto da cidade que o próprio Weather Underground usa para o lugar
@@ -156,11 +140,18 @@ export async function buscarClima(centro: [number, number], contorno: Geometry |
     .filter((c) => pontoDentro(c.ponto, contorno))
 
   const agora = new Date()
+  // estação que falhou não é estação desligada: some só desta vez, e a lista não fica guardada por uma hora assim
+  let falhas = 0
+  const falhou = (id: string) => (error: unknown) => {
+    falhas++
+    console.error(`Weather Underground: falha ao ler a estação ${id}:`, error)
+    return null
+  }
   const lidas = await Promise.all(
     candidatas.map(async (c): Promise<EstacaoClima | null> => {
       const [atual, horas] = await Promise.all([
-        pegar<Atual>(`/v2/pws/observations/current?stationId=${c.id}&units=m&numericPrecision=decimal`, chave).catch(() => null),
-        pegar<Horas>(`/v2/pws/observations/hourly/7day?stationId=${c.id}&units=m&numericPrecision=decimal`, chave).catch(() => null),
+        pegar<Atual>(`/v2/pws/observations/current?stationId=${c.id}&units=m&numericPrecision=decimal`, chave).catch(falhou(c.id)),
+        pegar<Horas>(`/v2/pws/observations/hourly/7day?stationId=${c.id}&units=m&numericPrecision=decimal`, chave).catch(falhou(c.id)),
       ])
       const obs = atual?.observations?.[0]
       if (!obs || agora.getTime() - new Date(obs.obsTimeUtc).getTime() > LEITURA_MAX_MS) return null
@@ -168,7 +159,6 @@ export async function buscarClima(centro: [number, number], contorno: Geometry |
       const { tMax, tMin } = extremosDas24h(h, agora)
       return {
         id: c.id,
-        ...nomeDaEstacao(c.ponto, sede),
         ponto: c.ponto,
         temperatura: obs.metric?.temp ?? null,
         tMax24h: tMax,
@@ -184,6 +174,6 @@ export async function buscarClima(centro: [number, number], contorno: Geometry |
   const estacoes = lidas
     .filter((e): e is EstacaoClima => e != null)
     .sort((a, b) => (sede ? distanciaKm(sede, a.ponto) - distanciaKm(sede, b.ponto) : 0))
-  memoria.set(chaveMemoria, { em: Date.now(), estacoes })
+  memoria.set(chaveMemoria, { em: Date.now(), validade: falhas > 0 ? VALIDADE_FALHA_MS : VALIDADE_MS, estacoes })
   return estacoes
 }
