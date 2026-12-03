@@ -59,13 +59,16 @@ async function fetchAndParseYear(year: number, tenantId: string) {
 
   // Cabeçalho: Pontos de Monitoramento, Data, Turbidez,
   //            Disco de Secchi Vertical M, Nível da agua CM, Pluviometria, Observação
+  // As abas não começam todas na mesma coluna (a de 2025 tem uma coluna vazia antes): a data é achada em cada linha, e as
+  // medidas vêm logo depois dela.
   const [, ...dataRows] = rows
 
   const records = []
-  for (const row of dataRows) {
-    const rawDate = row[1]?.trim() ?? ""
-    const isoDate = parseDate(rawDate)
-    if (!isoDate) continue
+  for (const linha of dataRows) {
+    const d = linha.findIndex((c) => parseDate(c) !== null)
+    if (d < 1) continue
+    const row = linha.slice(d - 1)
+    const isoDate = parseDate(row[1])!
 
     // Mapeamento real do CSV (verificado via export direto da planilha):
     // col[2] = "Turbidez Disco de Secchi Vertical M" → secchi_vertical (sem turbidez separado na planilha)

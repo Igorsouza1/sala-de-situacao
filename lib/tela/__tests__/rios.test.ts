@@ -68,6 +68,14 @@ describe("as coletas", () => {
     expect(estadoColeta(formoso("2026-12-01", 12), HOJE)).toMatchObject({ tom: "atencao", resumo: "Turva" })
   })
 
+  it("o Formoso, que não mede turbidez, é dito pela transparência do disco", () => {
+    expect(estadoColeta(formoso("2026-12-03", null, 1.7), HOJE)).toMatchObject({
+      tom: "atencao", resumo: "Pouco turva", apoio: "Coleta hoje, dá para ver 1,7 m de profundidade", recente: true,
+    })
+    expect(estadoColeta(formoso("2026-12-03", null, 3.4), HOJE)).toMatchObject({ tom: "ok", resumo: "Clara" })
+    expect(estadoColeta(formoso("2026-12-03", null, 0.5), HOJE)).toMatchObject({ tom: "crit", resumo: "Muito turva" })
+  })
+
   it("coleta de mais de um mês diz quando foi a última", () => {
     expect(estadoColeta(formoso("2026-09-10", 2), HOJE)).toMatchObject({ tom: "neutro", resumo: "Sem coleta", recente: false })
   })

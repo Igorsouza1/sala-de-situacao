@@ -8,7 +8,7 @@
 import { format, parseISO } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import type { Geometry } from "geojson"
-import { quando, turbidez, visibilidade, type Tom } from "@/components/situacao/estado"
+import { aguaDaColeta, quando, type Tom } from "@/components/situacao/estado"
 import type { Bbox, EstacaoTela } from "./boletim"
 
 /** a telemetria de um rio: as leituras de hora em hora, da mais velha para a mais nova */
@@ -126,7 +126,7 @@ export function estadoColeta(e: EstacaoTela, hoje: Date): EstadoRio {
   if (!e.data) return { tom: "neutro", resumo: "Sem coleta", frase: "Sem coletas", apoio: null, recente: false }
   const dias = Math.floor((hoje.getTime() - parseISO(`${e.data}T12:00:00`).getTime()) / 86_400_000)
   if (dias > DIAS_COLETA_VALE) return { tom: "neutro", resumo: "Sem coleta", frase: "Sem coleta recente", apoio: `Última coleta ${quando(e.data, hoje)}`, recente: false }
-  const r = e.chave === "cure" ? visibilidade(e.visibilidade) : turbidez(e.turbidez)
+  const r = aguaDaColeta(e)
   const fundo = e.secchi != null && e.secchi > 0 ? `dá para ver ${metros(e.secchi * 100)} de profundidade` : null
   return {
     tom: r.tom,

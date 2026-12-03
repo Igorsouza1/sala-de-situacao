@@ -4,7 +4,7 @@
 import { differenceInCalendarDays, format, parseISO } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import type { Geometry } from "geojson"
-import { quando, turbidez, visibilidade } from "@/components/situacao/estado"
+import { aguaDaColeta, quando } from "@/components/situacao/estado"
 import type { LeituraNuvens } from "./nuvens"
 import { caixaDoPonto, pontosDosRios, type LinhaDeRio, type TelemetriaRio } from "./rios"
 
@@ -747,7 +747,7 @@ export function estadoDesmatamento(alertas: AlertaTela[], hoje: Date): { tom: To
 
 export function estadoEstacao(e: EstacaoTela, hoje: Date): Linha & { recente: boolean } {
   const recente = e.data != null && diasAtras(e.data, hoje) <= DIAS_ESTACAO
-  const r = e.chave === "cure" ? visibilidade(e.visibilidade) : turbidez(e.turbidez)
+  const r = aguaDaColeta(e)
   if (!e.data) return { tom: "neutro", titulo: e.nome, frase: "Sem coletas", apoio: null, recente }
   if (!recente) return { tom: "neutro", titulo: e.nome, frase: "Sem coleta recente", apoio: `Última coleta ${quando(e.data, hoje)}`, recente }
   return { tom: r.tom, titulo: e.nome, frase: r.frase, apoio: `Coleta de ${quando(e.data, hoje)}`, recente }

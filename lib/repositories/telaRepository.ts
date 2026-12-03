@@ -351,12 +351,13 @@ export async function lerEstacoesTela(regiaoId: number, organizationId: string):
     SELECT 'formoso' AS chave, data::text, turbidez::text, secchi_vertical::text AS secchi, NULL AS visibilidade, false AS fora,
       ${PONTO_FORMOSO[0]}::float8 AS lon, ${PONTO_FORMOSO[1]}::float8 AS lat FROM (
       SELECT data, turbidez, secchi_vertical FROM monitoramento.balneario_municipal
-      WHERE tenant_id = ${organizationId}::uuid AND turbidez IS NOT NULL ORDER BY data DESC NULLS LAST LIMIT 1) b
+      -- a planilha do Formoso mede a transparência (Secchi), não a turbidez
+      WHERE tenant_id = ${organizationId}::uuid AND (turbidez IS NOT NULL OR secchi_vertical IS NOT NULL) ORDER BY data DESC NULLS LAST LIMIT 1) b
     UNION ALL
     SELECT 'prata', data::text, turbidez::text, secchi_vertical::text, NULL, COALESCE((SELECT fora FROM fora WHERE slug = 'deque-de-pedras'), false),
       (SELECT lon FROM fora WHERE slug = 'deque-de-pedras'), (SELECT lat FROM fora WHERE slug = 'deque-de-pedras') FROM (
       SELECT data, turbidez, secchi_vertical FROM monitoramento.deque_de_pedras
-      WHERE tenant_id = ${organizationId}::uuid AND turbidez IS NOT NULL ORDER BY data DESC NULLS LAST LIMIT 1) d
+      WHERE tenant_id = ${organizationId}::uuid AND (turbidez IS NOT NULL OR secchi_vertical IS NOT NULL) ORDER BY data DESC NULLS LAST LIMIT 1) d
     UNION ALL
     SELECT 'cure', data::text, NULL, NULL, visibilidade, COALESCE((SELECT fora FROM fora WHERE slug = 'ponte-do-cure'), false),
       (SELECT lon FROM fora WHERE slug = 'ponte-do-cure'), (SELECT lat FROM fora WHERE slug = 'ponte-do-cure') FROM (

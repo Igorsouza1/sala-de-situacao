@@ -27,6 +27,27 @@ export function turbidez(ntu: number | null | undefined): { tom: Tom; frase: str
   return { tom: "crit", frase: "Água muito turva" }
 }
 
+// A transparência do disco de Secchi (até que profundidade se vê o disco, em metros): é a medida do Formoso, que não mede
+// turbidez. O Formoso limpo passa de 3 m; abaixo de 1,5 m já é água que interdita o balneário.
+export function transparencia(metros: number | null | undefined): { tom: Tom; frase: string } {
+  if (metros == null || !Number.isFinite(metros) || metros <= 0) return { tom: "neutro", frase: "Sem medida de transparência" }
+  if (metros >= 2.5) return { tom: "ok", frase: "Água clara" }
+  if (metros >= 1.5) return { tom: "atencao", frase: "Água um pouco turva" }
+  if (metros >= 0.8) return { tom: "atencao", frase: "Água turva" }
+  return { tom: "crit", frase: "Água muito turva" }
+}
+
+// A água de uma coleta: a Ponte do Cure diz em palavras; as outras pela turbidez e, sem ela, pela transparência do disco.
+export function aguaDaColeta(e: {
+  chave: string
+  turbidez: number | null
+  secchi?: number | null
+  visibilidade: string | null
+}): { tom: Tom; frase: string } {
+  if (e.chave === "cure") return visibilidade(e.visibilidade)
+  return e.turbidez == null && e.secchi != null ? transparencia(e.secchi) : turbidez(e.turbidez)
+}
+
 // A visibilidade da Ponte do Cure já vem em palavras do campo.
 export function visibilidade(valor: string | null | undefined): { tom: Tom; frase: string } {
   switch (valor) {
