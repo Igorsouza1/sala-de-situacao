@@ -3,12 +3,16 @@
 // Standalone (Deno) — não importa nada do app Next.js.
 //
 // Pipeline:
-//   1. Fetch CSV do dia (VIIRS_NOAA20_NRT / world / 1 dia)
+//   1. Fetch CSV de ONTEM e HOJE (VIIRS_NOAA20_NRT), só na caixa das regiões. O cron roda às 06h UTC: pedir só "hoje"
+//      pegava apenas a passagem da madrugada, e a da tarde (~17h-18h UTC, onde aparece a maior parte do fogo) nunca era
+//      buscada. Com ontem junto, a da tarde entra na rodada seguinte; a chave natural deduplica a sobreposição.
+//      Recuperação: POST com {"dias": N} (até 31) busca os últimos N dias, em janelas de 5 (o limite da API).
 //   2. Pré-filtro barato por bbox das regiões (em JS, só pra reduzir volume)
 //   3. Staging em temp table na mesma transação
 //   4. Upsert em raw_firms via ST_Intersects com regioes.geom (PostGIS decide
 //      o match — ponto em N regiões sobrepostas gera N links, sem loop manual)
-//   5. Links em firms_regioes (novos E já-existentes, via RETURNING id)
+//   5. Links em firms_regioes (novos E já-existentes, via RETURNING id). Foco de antes de ontem entra já como avisado
+//      (alerta_enviado = true): a recuperação não manda e-mail de foco velho pelo firms-notify
 //   6. Enriquecimento CAR (cod_imovel via ST_Intersects com propriedades)
 //
 // Env (Supabase secrets):
@@ -79,18 +83,41 @@ function parseCsv(text: string): FirmsRow[] {
   return rows;
 }
 
-serveCron("firms-sync", ["NASA_FIRMS_MAP_KEY"], async ({ sql, env }) => {
-    // 1. Fetch CSV do dia
-    const today = new Date().toISOString().split("T")[0];
-    const url = `${FIRMS_BASE_URL}/${env.NASA_FIRMS_MAP_KEY}/VIIRS_NOAA20_NRT/world/1/${today}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`FIRMS fetch failed: ${res.status} ${res.statusText}`);
-    const allRows = parseCsv(await res.text());
+/** quantos dias a rodada busca: 2 (ontem e hoje) no cron; até 31 quando alguém pede a recuperação */
+const DIAS_PADRAO = 2;
+const DIAS_MAX = 31;
+/** a API de área do FIRMS aceita no máximo 5 dias por pedido */
+const DIAS_POR_PEDIDO = 5;
 
-    // 2. Pré-filtro por bbox agregado das regiões (reduz o dataset mundial
-    //    antes de tocar o banco; o match preciso é do PostGIS no passo 4)
+async function diasPedidos(req: Request): Promise<number> {
+  try {
+    const corpo = await req.json();
+    const n = Number(corpo?.dias);
+    return Number.isInteger(n) && n >= 1 ? Math.min(n, DIAS_MAX) : DIAS_PADRAO;
+  } catch {
+    return DIAS_PADRAO;
+  }
+}
+
+serveCron("firms-sync", ["NASA_FIRMS_MAP_KEY"], async ({ sql, env, req }) => {
+    // 1. Fetch dos últimos N dias (de N-1 dias atrás até hoje), só na caixa das regiões, em janelas de até 5 dias
     const bbox = await fetchRegionsBbox(sql);
-    const candidates = bbox == null ? [] : allRows.filter((r) => inBbox(bbox, r.latitude, r.longitude));
+    if (bbox == null) return { status: "success", fetched: 0, candidates: 0, inserted: 0, linked: 0 };
+    const dias = await diasPedidos(req);
+    const area = [bbox.min_lon, bbox.min_lat, bbox.max_lon, bbox.max_lat].map((v) => Number(v).toFixed(4)).join(",");
+    const dia = (atras: number) => new Date(Date.now() - atras * 86_400_000).toISOString().split("T")[0];
+    const allRows: FirmsRow[] = [];
+    for (let inicio = dias - 1; inicio >= 0; inicio -= DIAS_POR_PEDIDO) {
+      const n = Math.min(DIAS_POR_PEDIDO, inicio + 1);
+      const url = `${FIRMS_BASE_URL}/${env.NASA_FIRMS_MAP_KEY}/VIIRS_NOAA20_NRT/${area}/${n}/${dia(inicio)}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`FIRMS fetch failed: ${res.status} ${res.statusText}`);
+      allRows.push(...parseCsv(await res.text()));
+    }
+
+    // 2. Pré-filtro por bbox agregado das regiões (a API já recorta pela caixa; fica como garantia barata
+    //    antes de tocar o banco; o match preciso é do PostGIS no passo 4)
+    const candidates = allRows.filter((r) => inBbox(bbox, r.latitude, r.longitude));
 
     let inserted = 0;
     let linked = 0;
@@ -138,11 +165,12 @@ serveCron("firms-sync", ["NASA_FIRMS_MAP_KEY"], async ({ sql, env }) => {
             FROM matched
             ON CONFLICT (latitude, longitude, acq_date, acq_time)
               DO UPDATE SET acq_date = EXCLUDED.acq_date
-            RETURNING id, geom, (xmax = 0) AS is_new
+            RETURNING id, geom, acq_date, (xmax = 0) AS is_new
           ),
           linked AS (
-            INSERT INTO monitoramento.firms_regioes (firm_id, regiao_id)
-            SELECT u.id, r.id
+            -- foco de antes de ontem (recuperação) entra já avisado: o firms-notify não manda e-mail de foco velho
+            INSERT INTO monitoramento.firms_regioes (firm_id, regiao_id, alerta_enviado)
+            SELECT u.id, r.id, u.acq_date < CURRENT_DATE - 1
             FROM upserted u
             JOIN monitoramento.regioes r ON ST_Intersects(u.geom, r.geom)
             ON CONFLICT (firm_id, regiao_id) DO NOTHING
@@ -166,5 +194,5 @@ serveCron("firms-sync", ["NASA_FIRMS_MAP_KEY"], async ({ sql, env }) => {
       `;
     }
 
-    return { status: "success", fetched: allRows.length, candidates: candidates.length, inserted, linked };
+    return { status: "success", dias, fetched: allRows.length, candidates: candidates.length, inserted, linked };
 });
