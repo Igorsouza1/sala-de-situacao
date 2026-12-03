@@ -20,13 +20,30 @@ const VOO_MS = 2400
 // Um processo auxiliar só. No MapLibre 6 já é o padrão, menos no motor do Safari (base de muito navegador de TV), que abre até
 // três: os desenhos da tela são poucos e um basta. Vale antes do primeiro mapa (só a /tela importa este arquivo).
 maplibregl.setWorkerCount(1)
-/** satélite visto de longe não precisa de nitidez dobrada: numa TV 4K que se diz "retina", a área de desenho seria 4 vezes maior */
-const PIXEL_RATIO = 1
 /**
- * o mapa não se mexe (o mesmo enquadramento, ou um voo curto entre cenas): poucos ladrilhos na memória. A tela usa ~36; 60 guarda
- * a volta dos voos sem baixar de novo
+ * a densidade da tela, até 2. A TV da sala diz ter 960 x 540 com densidade 2 (a tela de verdade é 1920 x 1080): com o mapa
+ * desenhado em densidade 1, a TV esticava a imagem ao dobro e o satélite ficava borrado (correção: "a qualidade da imagem de
+ * satélite na TV tá péssima"). Desenhando na densidade dela, o mapa tem os pixels da tela, nem mais, nem menos. Mais que 2
+ * (uma TV 4K que se diga "retina") não: a área de desenho seria grande demais para a memória da TV
  */
-const LADRILHOS_GUARDADOS = 60
+const densidade = () => Math.min(2, Math.max(1, Math.round(window.devicePixelRatio || 1)))
+/**
+ * o mapa não se mexe (o mesmo enquadramento, ou um voo curto entre cenas): poucos ladrilhos na memória. Com densidade 2 a tela
+ * usa ~4 vezes mais ladrilhos, cada um com metade do lado (o mesmo tanto de pixels de uma tela de 1080); 160 guarda a volta dos voos
+ */
+const LADRILHOS_GUARDADOS = 160
+
+/**
+ * o satélite no detalhe da tela: com densidade 2, cada ladrilho de 256 pixels ocupa 128 na tela, e o mapa pede o nível de zoom
+ * seguinte (o dobro de detalhe). Sem isso, a densidade 2 só deixava o desenho nítido, e a foto continuava esticada
+ */
+function estiloDoSatelite(d: number): maplibregl.StyleSpecification {
+  const base = STATIC_STYLES["satellite-soft"] as maplibregl.StyleSpecification
+  const sources = Object.fromEntries(
+    Object.entries(base.sources).map(([id, s]) => [id, s.type === "raster" ? { ...s, tileSize: 256 / d } : s]),
+  ) as maplibregl.StyleSpecification["sources"]
+  return { ...base, sources }
+}
 
 /** o véu das unidades de conservação: o bastante para tingir o satélite, pouco para não virar assunto */
 export const OPACIDADE_UNIDADES = 0.42
@@ -177,13 +194,13 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     if (!caixa.current) return
     const m = new maplibregl.Map({
       container: caixa.current,
-      style: STATIC_STYLES["satellite-soft"] as maplibregl.StyleSpecification,
+      style: estiloDoSatelite(densidade()),
       bounds: enquadrar,
       fitBoundsOptions: { padding: folga },
       interactive: false,
       attributionControl: false,
       fadeDuration: 0,
-      pixelRatio: PIXEL_RATIO,
+      pixelRatio: densidade(),
       maxTileCacheSize: LADRILHOS_GUARDADOS,
     })
     mapa.current = m
