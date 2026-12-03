@@ -500,13 +500,13 @@ function Amostra({ item }: { item: ItemLegenda }) {
     // no mapa o tracejado é branco sobre o satélite; na legenda branca ele vai em grafite claro, com o mesmo ritmo
     case "vizinhos":
       return <span className="w-4 border-t-[1.5px] border-dashed border-foreground/50" />
-    // o mesmo tom e o mesmo véu do mapa, sem borda
+    // o mesmo tom e o mesmo véu do mapa, com o fio branco; na legenda branca, um anel grafite bem leve deixa o fio ser visto
     case "uc-parque":
-      return <span className="h-3 w-3 rounded-[2px]" style={{ background: `color-mix(in srgb, var(--color-primary) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
+      return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/15" style={{ background: `color-mix(in srgb, var(--color-primary) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
     case "uc-monumento":
-      return <span className="h-3 w-3 rounded-[2px]" style={{ background: `color-mix(in srgb, var(--color-water) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
+      return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/15" style={{ background: `color-mix(in srgb, var(--color-water) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
     case "uc-reserva":
-      return <span className="h-3 w-3 rounded-[2px]" style={{ background: `color-mix(in srgb, var(--color-mineral) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
+      return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/15" style={{ background: `color-mix(in srgb, var(--color-mineral) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
     case "foco-recente":
       return <span className="h-2.5 w-2.5 rounded-full" style={{ background: "var(--color-crit)", boxShadow: "0 0 0 3px color-mix(in srgb, var(--color-crit) 25%, transparent)" }} />
     case "foco-mes":

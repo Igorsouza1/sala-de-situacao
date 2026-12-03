@@ -16,7 +16,7 @@ import type { Bbox, UnidadeTela } from "@/lib/tela/boletim"
 const VOO_MS = 2400
 
 /** o véu das unidades de conservação: o bastante para tingir o satélite, pouco para não virar assunto */
-export const OPACIDADE_UNIDADES = 0.6
+export const OPACIDADE_UNIDADES = 0.42
 
 export interface Folga {
   top: number
@@ -137,9 +137,9 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     m.on("load", () => {
       const c = cores()
       for (const id of ["unidades", "vizinhos", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
-      // as unidades de conservação: fundo, embaixo de tudo, como se fossem do próprio mapa. Um tom por tipo e sem borda: o parque
-      // na floresta, os monumentos (a gruta e o rio) na água, as reservas particulares no verde mineral. Dizem onde a terra é
-      // protegida sem competir com o fogo e o desmatamento, que são o assunto da tela
+      // as unidades de conservação: fundo, embaixo de tudo, como se fossem do próprio mapa. Um tom por tipo: o parque na floresta,
+      // os monumentos (a gruta e o rio) na água, as reservas particulares no verde mineral. Um fio branco bem fino em volta separa
+      // a área do satélite e deixa ver as pequenas. Dizem onde a terra é protegida sem competir com o fogo e o desmatamento
       m.addLayer({
         id: "unidades",
         type: "fill",
@@ -147,9 +147,9 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
         paint: {
           "fill-color": ["match", ["get", "classe"], "parque", c.floresta, "monumento", c.agua, c.mineral],
           "fill-opacity": OPACIDADE_UNIDADES,
-          "fill-antialias": true,
         },
       })
+      m.addLayer({ id: "unidades-fio", type: "line", source: "unidades", paint: { "line-color": c.card, "line-width": 0.6, "line-opacity": 0.56 } })
       // os municípios vizinhos: tracejado branco, fino e meio apagado, embaixo de tudo. Diz onde o município acaba e o que vem
       // depois sem competir com o contorno (o trecho colado nele não vem: lerVizinhosTela)
       m.addLayer({
