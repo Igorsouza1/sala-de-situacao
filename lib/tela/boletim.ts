@@ -5,6 +5,7 @@ import { differenceInCalendarDays, format, parseISO } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import type { Geometry } from "geojson"
 import { quando, turbidez, visibilidade } from "@/components/situacao/estado"
+import type { LeituraNuvens } from "./nuvens"
 
 export type Tom = "ok" | "atencao" | "crit" | "neutro"
 export type Bbox = [number, number, number, number]
@@ -46,6 +47,8 @@ export interface EstacaoClima {
   tMax24h: number | null
   tMin24h: number | null
   chuva24h: number | null
+  /** a chuva de cada hora das últimas 24 horas, da mais velha para a mais nova (migration 0019); null antes dela */
+  chuvaHoras?: { fim: string; mm: number }[] | null
   /** a intensidade da chuva na última leitura, em mm/h: está chovendo agora? null sem pluviômetro */
   chuvaAgora: number | null
   /** de onde o vento vem agora, em graus (0 = norte, 90 = leste); null sem leitura */
@@ -106,7 +109,17 @@ export interface DadosTela {
   /** estações de tempo dentro do município; vazia sem a chave do Weather Underground ou sem estação ligada */
   clima: EstacaoClima[]
   previsao: PrevisaoTela | null
+  /** as nuvens das duas últimas horas, prontas no Supabase (tela-nuvens-sync); null sem nenhuma imagem */
+  nuvens: NuvensTela | null
   geradoEm: string
+}
+
+/** as imagens das nuvens do satélite sobre o município: a TV só mostra */
+export interface NuvensTela {
+  /** os cantos das imagens no mapa: cima-esquerda, cima-direita, baixo-direita, baixo-esquerda ([lon, lat]) */
+  cantos: [[number, number], [number, number], [number, number], [number, number]]
+  /** de 20 em 20 minutos, da mais velha para a mais nova */
+  quadros: { quando: string; url: string; leitura: LeituraNuvens }[]
 }
 
 export type Assunto = "chuva" | "previsao" | "focos" | "desmatamento" | "rios"
@@ -149,8 +162,11 @@ export interface Boletim {
 
 const SEGUNDOS_ABERTURA = 20
 const SEGUNDOS_CENA = 15
-/** a cena da chuva tem três cartões e as nuvens das últimas horas passando no mapa: fica mais tempo */
-const SEGUNDOS_TEMPO = 20
+/**
+ * a cena da chuva vai com calma, uma coisa de cada vez no mapa: a chuva por hora nas estações (9 s), a das últimas 24 horas (9 s),
+ * e as nuvens das duas últimas horas, que passam uma vez, devagar, até a mais nova (components/tela/cenas.tsx, ETAPA_MS)
+ */
+const SEGUNDOS_TEMPO = 32
 /** leitura de estação mais velha que isso não descreve o rio de agora */
 const DIAS_ESTACAO = 30
 
@@ -248,16 +264,7 @@ export function proximasHoras(horas: HoraPrevisao[] | null | undefined, hoje: Da
   return { tom, frase: `${oQue} a partir d${inicio.artigo} ${inicio.texto}` }
 }
 
-/** a leitura da estação mais velha que isso não diz se está chovendo AGORA */
-const LEITURA_AGORA_MS = 30 * 60_000
-
-/** Está chovendo agora? Pelas estações: quantas medem chuva na leitura mais nova, entre as que têm leitura recente. */
-export function chuvaNasEstacoes(clima: EstacaoClima[], hoje: Date): { chovendo: number; lidas: number } {
-  const lidas = clima.filter((e) => e.chuvaAgora != null && hoje.getTime() - new Date(e.leituraEm).getTime() <= LEITURA_AGORA_MS)
-  return { chovendo: lidas.filter((e) => (e.chuvaAgora as number) > 0).length, lidas: lidas.length }
-}
-
-/** o que o satélite disse, já em frase (lib/tela/nuvens.ts, fraseDoSatelite), para a resposta de agora */
+/** o que o satélite disse, já em frase (lib/tela/nuvens.ts, fraseDoSatelite), para a etapa do satélite em "Como está agora" */
 export interface SateliteAgora {
   tom: Tom
   frase: string
@@ -265,25 +272,81 @@ export interface SateliteAgora {
   chuvaNoMunicipio: boolean
 }
 
+/** a chuva por hora que já é moderada (INMET: de 2,5 mm/h; forte de 10, CHUVA_FORTE_HORA) */
+const CHUVA_MODERADA_HORA = 2.5
+const horaCheia = (d: Date) => `${d.getHours()}h`
+
+/** a resposta de uma etapa da chuva: a frase, o apoio embaixo */
+export interface RespostaChuva {
+  tom: Tom
+  frase: string
+  apoio: string | null
+}
+
 /**
- * A resposta de "está chovendo?": as estações medem no chão; o satélite diz onde e o que vem chegando. A estação que mede chuva
- * vale mais que o satélite (que é estimativa); o satélite cobre o município inteiro, onde não há estação.
+ * A etapa "Chuva por hora" de "Como está agora": a intensidade que cada estação mediu na última leitura (o que a estação do
+ * Weather Underground chama de taxa de chuva, em mm por hora). As estações são lidas de hora em hora ou mais espaçado, para caber
+ * na cota: a frase diz de quando é a leitura, nunca "agora" sem ser.
  */
-export function respostaAgora(
-  est: { chovendo: number; lidas: number },
-  sat: SateliteAgora | "carregando" | "sem-imagem" | null,
-): { tom: Tom; frase: string; apoio: string | null } {
-  const doSatelite = typeof sat === "object" && sat ? `Satélite: ${sat.frase.charAt(0).toLowerCase()}${sat.frase.slice(1)}` : sat === "carregando" ? "Procurando a imagem do satélite" : sat === "sem-imagem" ? "Sem imagem nova do satélite" : null
-  const tomSat: Tom = typeof sat === "object" && sat ? sat.tom : "ok"
-  if (est.chovendo > 0) {
-    const onde = est.lidas > 1 ? ` em ${est.chovendo} de ${est.lidas} estações` : " na estação do município"
-    return { tom: tomSat, frase: `Chovendo agora${onde}`, apoio: doSatelite }
+export function chuvaPorHoraNasEstacoes(clima: EstacaoClima[]): RespostaChuva {
+  const lidas = clima.filter((e) => e.chuvaAgora != null && Number.isFinite(e.chuvaAgora))
+  if (lidas.length === 0) return { tom: "neutro", frase: "Sem leitura das estações", apoio: null }
+  const quando = new Date(lidas.reduce((m, e) => (e.leituraEm > m ? e.leituraEm : m), lidas[0].leituraEm))
+  const naLeitura = `na leitura das ${horaCheia(quando)}`
+  const chovendo = lidas.filter((e) => (e.chuvaAgora as number) > 0)
+  if (chovendo.length === 0) return { tom: "ok", frase: "Sem chuva nas estações", apoio: `Na leitura das ${horaCheia(quando)}` }
+  const maior = Math.max(...chovendo.map((e) => e.chuvaAgora as number))
+  const nome = maior >= CHUVA_FORTE_HORA ? "forte" : maior >= CHUVA_MODERADA_HORA ? "moderada" : "fraca"
+  const onde = lidas.length > 1 ? `em ${chovendo.length} de ${lidas.length} estações` : "na estação"
+  const ate = chovendo.length > 1 ? "Até " : ""
+  return { tom: nome === "forte" ? "atencao" : "ok", frase: `Chuva ${nome} ${onde}`, apoio: `${ate}${numero(maior)} mm por hora, ${naLeitura}` }
+}
+
+/** uma hora da série do município: quando ela começou e o maior registro entre as estações (null: nenhuma estação leu essa hora) */
+export interface HoraDaSerie {
+  inicio: Date
+  mm: number | null
+}
+
+const HORA_MS = 3600_000
+
+/**
+ * A chuva hora a hora no município, nas últimas 24 horas: em cada hora, o maior registro entre as estações (a chuva é desigual e o
+ * que importa é onde choveu mais, como no total). As estações fecham a hora em minutos diferentes; a hora vale pelo começo dela,
+ * arredondado. Null sem as horas guardadas (antes da migration 0019).
+ */
+export function chuvaHoraAHora(clima: EstacaoClima[]): HoraDaSerie[] | null {
+  const todas = clima.flatMap((e) => e.chuvaHoras ?? [])
+  if (todas.length === 0) return null
+  const porHora = new Map<number, number>()
+  for (const h of todas) {
+    const k = Math.round((new Date(h.fim).getTime() - HORA_MS) / HORA_MS) * HORA_MS
+    porHora.set(k, Math.max(porHora.get(k) ?? 0, h.mm))
   }
-  if (typeof sat === "object" && sat?.chuvaNoMunicipio) {
-    return { tom: sat.tom, frase: sat.frase, apoio: est.lidas > 0 ? "Pelo satélite; as estações ainda não medem chuva" : "Pelo satélite" }
-  }
-  if (est.lidas === 0 && (typeof sat !== "object" || !sat)) return { tom: "neutro", frase: "Sem leitura de agora", apoio: doSatelite }
-  return { tom: tomSat, frase: "Não está chovendo", apoio: doSatelite }
+  const ultima = Math.max(...porHora.keys())
+  return Array.from({ length: 24 }, (_, i) => {
+    const k = ultima - (23 - i) * HORA_MS
+    return { inicio: new Date(k), mm: porHora.get(k) ?? null }
+  })
+}
+
+/**
+ * A etapa "Últimas 24 horas": quanto choveu (o maior registro entre as estações, o que os círculos mostram) e, com a série hora a
+ * hora, entre que horas choveu.
+ */
+export function chuvaDas24hNasEstacoes(clima: EstacaoClima[], serie: HoraDaSerie[] | null): RespostaChuva {
+  const medidas = clima.map((e) => e.chuva24h).filter((v): v is number => v != null && Number.isFinite(v))
+  if (medidas.length === 0) return { tom: "neutro", frase: "Sem leitura de chuva", apoio: null }
+  const maior = Math.max(...medidas)
+  if (maior < 0.2) return { tom: "ok", frase: "Não choveu", apoio: medidas.length > 1 ? `Em nenhuma das ${medidas.length} estações` : null }
+  const f = forcaDaChuva(maior)
+  const ate = medidas.length > 1 ? "até " : ""
+  const frase = f ? `Chuva ${f.nome}: ${ate}${mm(maior)}` : `Choveu ${ate}${mm(maior)}`
+  const comChuva = (serie ?? []).filter((h) => (h.mm ?? 0) >= 0.2)
+  const apoio = comChuva.length
+    ? `Entre ${horaCheia(comChuva[0].inicio)} e ${horaCheia(new Date(comChuva[comChuva.length - 1].inicio.getTime() + HORA_MS))}`
+    : medidas.length > 1 ? `O maior registro entre ${medidas.length} estações` : null
+  return { tom: f?.tom ?? "ok", frase, apoio }
 }
 
 /** cada dia da previsão numa linha curta: "Amanhã · 12 mm, chance alta · 31° e 22°" */
@@ -329,6 +392,13 @@ export function intensidadeCalor(t: number | null): number | null {
  * 0 (seco) a 1 (cheio): quanto o círculo da estação é azul; null sem leitura. Raiz, e não reta: 2 mm já é chuva que se nota, e
  * 25 mm ou 60 mm são os dois "muita chuva".
  */
+/** a intensidade da chuva por hora para a cor do círculo: cheia na chuva forte (10 mm/h) */
+export function intensidadeChuvaHora(mmh: number | null): number | null {
+  if (mmh == null || !Number.isFinite(mmh)) return null
+  if (mmh <= 0) return 0
+  return entre0e1(Math.sqrt(mmh / CHUVA_FORTE_HORA))
+}
+
 export function intensidadeChuva(mm: number | null): number | null {
   if (mm == null || !Number.isFinite(mm)) return null
   if (mm < 0.2) return 0

@@ -1,5 +1,6 @@
-import { chuvaDas24h, extremosDas24h, intervaloDeLeitura, type HoraWU } from "@/lib/tela/clima"
-import { pontoDentro } from "@/lib/tela/geo"
+// as contas das estações moram na Edge Function tela-clima-sync (supabase/functions/_shared, sem dependência, para rodar no Deno)
+import { chuvaDas24h, chuvaPorHora, extremosDas24h, intervaloDeLeitura, leituraDaEstacao, type HoraWU } from "@/supabase/functions/_shared/tela-clima"
+import { pontoDentro } from "@/supabase/functions/_shared/tela-nuvens"
 
 // o acumulado do dia, como o Weather Underground manda (zera à meia-noite local; Campo Grande é UTC-4)
 const hora = (utc: string, total: number, alta = 25, baixa = 20): HoraWU => ({ obsTimeUtc: utc, metric: { precipTotal: total, tempHigh: alta, tempLow: baixa } })
@@ -24,6 +25,17 @@ describe("chuva medida nas últimas 24 horas", () => {
 
   it("sem horas, sem número", () => {
     expect(chuvaDas24h([], agora)).toBeNull()
+  })
+
+  it("a chuva de cada hora da janela, da mais velha para a mais nova (a que vira o dia vale o acumulado novo)", () => {
+    expect(chuvaPorHora(horas, agora)).toEqual([
+      { fim: "2026-12-02T16:59:57Z", mm: 5.18 },
+      { fim: "2026-12-02T17:59:58Z", mm: 2.01 },
+      { fim: "2026-12-03T03:59:57Z", mm: 0 },
+      { fim: "2026-12-03T04:59:57Z", mm: 0 },
+      { fim: "2026-12-03T07:59:58Z", mm: 0.79 },
+      { fim: "2026-12-03T15:55:04Z", mm: 0 },
+    ])
   })
 
   it("máxima e mínima só das últimas 24 horas", () => {
@@ -57,5 +69,40 @@ describe("cada estação lida a um intervalo que cabe na cota do mês", () => {
   it("nunca mais de uma leitura por hora, nem sem estação", () => {
     expect(intervaloDeLeitura(1, 45_000)).toBe(HORA)
     expect(intervaloDeLeitura(0, 1500)).toBeGreaterThanOrEqual(HORA)
+  })
+})
+
+describe("o histórico por hora vira a leitura da tela", () => {
+  const hora = (iso: string, precipTotal: number, extra: Partial<HoraWU["metric"]> = {}, winddirAvg: number | null = null): HoraWU => ({
+    obsTimeUtc: iso,
+    winddirAvg,
+    metric: { precipTotal, tempHigh: 30, tempLow: 20, tempAvg: 25, windspeedAvg: 6, precipRate: 0, ...extra },
+  })
+
+  it("a última hora dá a temperatura, o vento e a chuva de agora; as 24 horas terminam nela", () => {
+    const l = leituraDaEstacao([
+      hora("2026-12-03T10:59:00Z", 2, { tempAvg: 24 }),
+      hora("2026-12-03T12:59:00Z", 7, { tempAvg: 28, precipRate: 4.2, tempHigh: 31 }, 90),
+      hora("2026-12-03T11:59:00Z", 5, { tempLow: 19 }),
+    ])
+    expect(l).toEqual({
+      temperatura: 28,
+      tMax24h: 31,
+      tMin24h: 19,
+      chuva24h: 7,
+      chuvaHoras: [
+        { fim: "2026-12-03T10:59:00Z", mm: 2 },
+        { fim: "2026-12-03T11:59:00Z", mm: 3 },
+        { fim: "2026-12-03T12:59:00Z", mm: 2 },
+      ],
+      chuvaAgora: 4.2,
+      ventoDe: 90,
+      ventoKmh: 6,
+      leituraEm: "2026-12-03T12:59:00Z",
+    })
+  })
+
+  it("sem nenhuma hora, não há leitura", () => {
+    expect(leituraDaEstacao([])).toBeNull()
   })
 })

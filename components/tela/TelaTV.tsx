@@ -14,17 +14,18 @@ import {
   focoDesdeOntem,
   intensidadeCalor,
   intensidadeChuva,
+  intensidadeChuvaHora,
   montarBoletim,
   type Cena,
   type DadosTela,
   type EstacaoClima,
   type UnidadeTela,
 } from "@/lib/tela/boletim"
-import { fraseDoSatelite, tendencia, type ClasseChuva } from "@/lib/tela/nuvens"
+import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia } from "@/lib/tela/nuvens"
 import { MapaTela, OPACIDADE_UNIDADES, type Marca, type NuvensMapa } from "./mapa-tela"
-import { CorpoDaCena, ICONE_CENA, type SateliteDaCena } from "./cenas"
+import { CorpoDaCena, ETAPA_MS, ICONE_CENA, type FaseChuva, type SateliteDaCena } from "./cenas"
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
-import { ESPACO_NUVENS_MIN, NUVEM_VELHA_MS, useNuvens, useQuadroDaAnimacao, type Nuvens } from "./use-nuvens"
+import { NUVEM_VELHA_MS, nuvensDoBoletim, useQuadroDaAnimacao, type Nuvens } from "./use-nuvens"
 
 // A tela (TV que fica ligada sozinha na sala de quem acompanha o município). Ninguém toca nela: abre com a visão geral, passa as
 // cenas que têm novidade e volta ao começo. É o Prisma, não um cartaz: o mapa é a tela, e por cima dele as mesmas peças do mapa
@@ -148,23 +149,32 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
 
   const velho = dados ? desatualizado(dados.geradoEm, agora) : false
 
-  // as nuvens do satélite: preparadas desde a abertura, aparecem só na cena da chuva, com as duas últimas horas passando
-  const chaveRegiao = dados ? `${dados.regiao.id}:${dados.regiao.bbox.join(",")}` : ""
-  const regiaoNuvens = useMemo(
-    () => (dados ? { bbox: dados.regiao.bbox, contorno: dados.regiao.contorno, centro: dados.regiao.centro } : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chaveRegiao],
-  )
-  const nuvens = useNuvens(regiaoNuvens)
+  // as nuvens do satélite: vêm prontas no boletim (o Supabase desenha), aparecem só na cena da chuva, com as duas horas passando
+  const nuvens = useMemo(() => nuvensDoBoletim(dados?.nuvens, dados != null), [dados])
   const naChuva = atual?.id === "tempo"
   const ultimaNuvem = nuvens.quadros[nuvens.quadros.length - 1] ?? null
-  // a imagem que não é mais de agora não aparece como se fosse (a NASA atrasou, ou caiu a conexão)
+  // a imagem que não é mais de agora não aparece como se fosse (a função parou, ou a NASA atrasou)
   const nuvemDeAgora = ultimaNuvem != null && agora.getTime() - ultimaNuvem.quando.getTime() <= NUVEM_VELHA_MS
-  const quadroNuvem = useQuadroDaAnimacao(nuvens.quadros.length, naChuva && nuvemDeAgora, nuvens.completo)
+  // na cena da chuva, uma coisa de cada vez no mapa: a chuva por hora, a das 24 horas, depois as nuvens (sem imagem de agora, as
+  // estações ficam até o fim; sem estação, o modelo do tempo fica com as duas primeiras vezes)
+  const [etapa, setEtapa] = useState(0)
+  useEffect(() => {
+    setEtapa(0)
+    if (!naChuva) return
+    const a = setTimeout(() => setEtapa(1), ETAPA_MS.hora)
+    const b = setTimeout(() => setEtapa(2), ETAPA_MS.hora + ETAPA_MS.dia)
+    return () => {
+      clearTimeout(a)
+      clearTimeout(b)
+    }
+  }, [naChuva, indice])
+  const temEstacoes = (dados?.clima.length ?? 0) > 0
+  const fase: FaseChuva = etapa >= 2 && nuvemDeAgora ? "nuvens" : etapa >= 1 || !temEstacoes ? "dia" : "hora"
+  const quadroNuvem = useQuadroDaAnimacao(nuvens.quadros.length, fase === "nuvens")
   const nuvensMapa: NuvensMapa | null = nuvens.cantos
-    ? { quadros: nuvens.quadros.map((q) => ({ id: String(q.quando.getTime()), url: q.url })), cantos: nuvens.cantos, atual: quadroNuvem, visivel: naChuva && nuvemDeAgora }
+    ? { quadros: nuvens.quadros.map((q) => ({ id: String(q.quando.getTime()), url: q.url })), cantos: nuvens.cantos, atual: quadroNuvem, visivel: fase === "nuvens" }
     : null
-  const satelite = sateliteDaCena(nuvens, nuvemDeAgora)
+  const satelite = sateliteDaCena(nuvens, nuvemDeAgora, quadroNuvem)
 
   // o mapa mostra tudo o que temos, o tempo todo; a idade fica na intensidade (o recente cheio, o velho claro)
   const hoje = new Date(minuto * 60_000)
@@ -179,17 +189,16 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     [dados, minuto],
   )
   // na cena da chuva o círculo de cada estação mostra a chuva das 24 horas; nas outras, a temperatura agora
-  const modoClima: ModoClima = atual?.id === "tempo" ? "chuva" : "temperatura"
-  const marcas = dados ? marcasDoMapa(dados, hoje, escala, modoClima) : []
+  // (enquanto as nuvens passam, os círculos saem: os dois falam de chuva em azul, e juntos não se sabe qual azul é qual)
+  const modoClima: ModoClima = !naChuva ? "temperatura" : fase === "hora" ? "chuva-hora" : "chuva"
+  const marcas = dados ? marcasDoMapa(dados, hoje, escala, modoClima, fase === "nuvens") : []
+  // a chuva e as nuvens não entram na legenda: o painel da cena da chuva já traz a amostra junto do que ela explica
   const legenda = dados
     ? itensDaLegenda(
-        dados.regiao.vizinhos != null, dados.regiao.unidades, focosMapa, alertasMapa, marcas.some((m) => m.id.startsWith("estacao-")), marcas.some((m) => m.id.startsWith("clima-")), modoClima,
-        nuvensMapa?.visivel ? nuvens.quadros.flatMap((q) => q.leitura.classes) : null,
+        dados.regiao.vizinhos != null, dados.regiao.unidades, focosMapa, alertasMapa, marcas.some((m) => m.id.startsWith("estacao-")),
+        modoClima === "temperatura" && marcas.some((m) => m.id.startsWith("clima-")),
       )
     : []
-  const tempoNuvens = nuvensMapa?.visivel && nuvens.quadros.length > 0
-    ? { de: nuvens.quadros[0].quando, ate: nuvens.quadros[nuvens.quadros.length - 1].quando, indice: quadroNuvem, total: nuvens.quadros.length, completo: nuvens.completo }
-    : null
 
   return (
     <div className="relative h-screen w-screen cursor-none overflow-hidden bg-muted text-foreground">
@@ -215,11 +224,11 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
             cena={atual}
             indice={indice}
             carga={carga.estado}
-            corpo={atual && dados ? <CorpoDaCena cena={atual} dados={dados} hoje={new Date()} satelite={satelite} /> : null}
+            corpo={atual && dados ? <CorpoDaCena cena={atual} dados={dados} hoje={new Date()} satelite={satelite} fase={fase} /> : null}
             hora={<Hora agora={agora} geradoEm={dados?.geradoEm ?? null} velho={velho} />}
           />
           {cenas.length > 0 && <Dock cenas={cenas} indice={indice} />}
-          {legenda.length > 0 && <Legenda itens={legenda} tempoNuvens={tempoNuvens} />}
+          {legenda.length > 0 && <Legenda itens={legenda} />}
           <p className="absolute bottom-2 right-4 text-[11px] text-muted-foreground">Imagem de satélite: Esri</p>
         </div>
       </div>
@@ -293,7 +302,7 @@ function Painel({ regiao, cena, indice, carga, corpo, hora }: {
               animate={{ opacity: 1, x: 0 }}
               exit={reduzir ? { opacity: 0 } : { opacity: 0, x: 8 }}
               transition={{ duration: 0.3, ease: [0.2, 0.8, 0.2, 1] }}
-              className="space-y-3 p-4"
+              className="space-y-4 p-4"
             >
               {corpo}
               {/* a fonte fica junto do que ela explica, logo abaixo dos cartões, baixinho; a abertura não tem uma fonte só e não diz nada */}
@@ -367,20 +376,45 @@ function Dock({ cenas, indice }: { cenas: Cena[]; indice: number }) {
   )
 }
 
-/** o que o satélite diz para a cena da chuva: a frase da imagem mais nova, com a nuvem que vem chegando (ou indo) */
-function sateliteDaCena(nuvens: Nuvens, deAgora: boolean): SateliteDaCena {
+/**
+ * o que o satélite diz para a cena da chuva: a frase da imagem mais nova, com a nuvem que vem chegando (ou indo), e de quando são
+ * as imagens que passam no mapa
+ */
+function sateliteDaCena(nuvens: Nuvens, deAgora: boolean, indice: number): SateliteDaCena {
   if (nuvens.estado === "carregando") return "carregando"
   const ultima = nuvens.quadros[nuvens.quadros.length - 1]
   if (!ultima || !deAgora) return "sem-imagem"
   const f = fraseDoSatelite(ultima.leitura, tendencia(nuvens.quadros.map((q) => q.leitura), ESPACO_NUVENS_MIN))
-  return { tom: f.tom, frase: f.frase, chuvaNoMunicipio: ultima.leitura.dentro != null }
+  return {
+    tom: f.tom,
+    frase: f.frase,
+    chuvaNoMunicipio: ultima.leitura.dentro != null,
+    de: nuvens.quadros[0].quando,
+    ate: ultima.quando,
+    indice,
+    total: nuvens.quadros.length,
+    classes: [...new Set(nuvens.quadros.flatMap((q) => q.leitura.classes))],
+  }
 }
 
 // ── O que o mapa mostra além das camadas ──────────────────────────────────────────────────────────────────────────────
 
 const mmTexto = (v: number) => v.toLocaleString("pt-BR", { maximumFractionDigits: v < 10 ? 1 : 0 })
 
-type ModoClima = "temperatura" | "chuva"
+/** o que o círculo da estação mostra: a temperatura, a chuva das 24 horas, ou a chuva por hora da última leitura */
+type ModoClima = "temperatura" | "chuva" | "chuva-hora"
+
+/** o número de chuva no círculo: traço sem leitura, "seco" sem chuva, o valor com a unidade pequena embaixo */
+function NumeroDeChuva({ valor, seco, unidade }: { valor: number | null; seco: boolean; unidade: string }) {
+  if (valor == null) return <span className="text-[11px] font-semibold leading-none">–</span>
+  if (seco) return <span className="text-[9px] font-semibold leading-none">seco</span>
+  return (
+    <span className="flex flex-col items-center gap-px">
+      <span className="text-[10px] font-semibold tabular-nums leading-none tracking-tight">{mmTexto(valor)}</span>
+      <span className="text-[7px] font-medium leading-none">{unidade}</span>
+    </span>
+  )
+}
 
 /**
  * a estação do tempo no mapa: um círculo em cima do lugar dela com o número da cena dentro (a temperatura agora, ou a chuva das
@@ -388,28 +422,22 @@ type ModoClima = "temperatura" | "chuva"
  * chuva, azul mais intenso. Número em Plex Sans seminegrito, não em mono: sozinho num selo ele não alinha com nada, e a mono
  * (larga, com serifa no 1) ficava espremida no círculo (DESIGN.md 5, exceção). Na troca de cena o número faz crossfade e a cor desliza, sem piscar (DESIGN.md 8.1).
  */
-function CirculoClima({ estacao: e, chuva, escala }: { estacao: EstacaoClima; chuva: boolean; escala: number }) {
+function CirculoClima({ estacao: e, modo, escala, apagado }: { estacao: EstacaoClima; modo: ModoClima; escala: number; apagado: boolean }) {
   const reduzir = useReducedMotion()
-  const { fundo, textoClaro } = chuva
-    ? corDoClima(intensidadeChuva(e.chuva24h), "var(--color-water)")
+  const { fundo, textoClaro } =
+    modo === "chuva" ? corDoClima(intensidadeChuva(e.chuva24h), "var(--color-water)")
+    : modo === "chuva-hora" ? corDoClima(intensidadeChuvaHora(e.chuvaAgora), "var(--color-water)")
     : corDoClima(intensidadeCalor(e.temperatura), "var(--color-crit)")
-  const chave = chuva ? "chuva" : "temperatura"
-  const numero = chuva ? (
-    e.chuva24h == null ? (
-      <span className="text-[11px] font-semibold leading-none">–</span>
-    ) : e.chuva24h < 0.2 ? (
-      <span className="text-[9px] font-semibold leading-none">seco</span>
-    ) : (
-      <span className="flex flex-col items-center gap-px">
-        <span className="text-[10px] font-semibold tabular-nums leading-none tracking-tight">{mmTexto(e.chuva24h)}</span>
-        <span className="text-[7px] font-medium leading-none">mm</span>
-      </span>
-    )
+  const chave = modo
+  const numero = modo === "chuva" ? (
+    <NumeroDeChuva valor={e.chuva24h} seco={(e.chuva24h ?? 0) < 0.2} unidade="mm" />
+  ) : modo === "chuva-hora" ? (
+    <NumeroDeChuva valor={e.chuvaAgora} seco={(e.chuvaAgora ?? 0) <= 0} unidade="mm/h" />
   ) : (
     <span className="text-[11px] font-semibold tabular-nums leading-none tracking-tight">{e.temperatura != null ? `${Math.round(e.temperatura)}°` : "–"}</span>
   )
   return (
-    <div style={{ zoom: escala }} className="relative">
+    <Some apagado={apagado} escala={escala}>
       <div
         className={`relative h-7 w-7 rounded-full shadow-control ring-2 ring-card transition-[background-color,color] duration-700 ease-out ${textoClaro ? "text-card" : "text-foreground"}`}
         style={{ background: fundo }}
@@ -427,7 +455,23 @@ function CirculoClima({ estacao: e, chuva, escala }: { estacao: EstacaoClima; ch
           </motion.span>
         </AnimatePresence>
       </div>
-    </div>
+    </Some>
+  )
+}
+
+/** a marca do mapa que sai de cena encolhe e some, e volta crescendo (8.1); no lugar dela, nada pisca */
+function Some({ apagado, escala, children }: { apagado: boolean; escala: number; children: React.ReactNode }) {
+  const reduzir = useReducedMotion()
+  return (
+    <motion.div
+      style={{ zoom: escala }}
+      className="relative"
+      initial={false}
+      animate={apagado ? { opacity: 0, scale: reduzir ? 1 : 0.6 } : { opacity: 1, scale: 1 }}
+      transition={{ duration: 0.4, ease: [0.2, 0.8, 0.2, 1] }}
+    >
+      {children}
+    </motion.div>
   )
 }
 
@@ -435,7 +479,7 @@ function CirculoClima({ estacao: e, chuva, escala }: { estacao: EstacaoClima; ch
  * as etiquetas do mapa: cada estação de tempo com a temperatura e a chuva medida, cada ponto de coleta com o estado do rio; sem
  * estação de tempo, a chuva estimada no meio do município
  */
-function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoClima): Marca[] {
+function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoClima, apagarChuva: boolean): Marca[] {
   const marcas: Marca[] = []
   for (const e of dados.clima) {
     marcas.push({
@@ -443,7 +487,7 @@ function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoCl
       ponto: e.ponto,
       // o círculo é a estação: o meio dele fica em cima do lugar dela
       ancora: "center",
-      conteudo: <CirculoClima estacao={e} chuva={modo === "chuva"} escala={escala} />,
+      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} apagado={apagarChuva} />,
     })
   }
   const chuva = dados.previsao?.chuva24h
@@ -453,7 +497,8 @@ function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoCl
       ponto: dados.regiao.centro,
       ancora: "center",
       conteudo: (
-        <div style={{ zoom: escala }} className="flex items-center gap-2 whitespace-nowrap rounded-lg bg-card px-3 py-2 shadow-control">
+        <Some apagado={apagarChuva} escala={escala}>
+        <div className="flex items-center gap-2 whitespace-nowrap rounded-lg bg-card px-3 py-2 shadow-control">
           <CloudRain className="h-4 w-4 flex-none" style={{ color: "var(--color-water)" }} aria-hidden />
           {chuva < 0.2 ? (
             <span className="text-sm font-medium">Não choveu nas últimas 24 horas</span>
@@ -464,6 +509,7 @@ function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoCl
             </>
           )}
         </div>
+        </Some>
       ),
     })
   }
@@ -488,7 +534,7 @@ function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoCl
   return marcas
 }
 
-type ItemLegenda = "limite" | "vizinhos" | "uc-parque" | "uc-monumento" | "uc-reserva" | "foco-recente" | "foco-mes" | "alerta-mes" | "alerta-ano" | "clima" | "clima-chuva" | "estacao" | "nuvem" | "nuvem-chuva" | "nuvem-tempestade"
+type ItemLegenda = "limite" | "vizinhos" | "uc-parque" | "uc-monumento" | "uc-reserva" | "foco-recente" | "foco-mes" | "alerta-mes" | "alerta-ano" | "clima" | "estacao"
 
 const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   limite: "Limite do município",
@@ -501,11 +547,7 @@ const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   "alerta-mes": "Desmatamento no último mês",
   "alerta-ano": "Desmatamento no último ano",
   clima: "Temperatura: mais quente, mais vermelho",
-  "clima-chuva": "Chuva em 24 h: mais chuva, mais azul",
   estacao: "Ponto de coleta no rio",
-  nuvem: "Nuvem",
-  "nuvem-chuva": "Chuva provável: mais forte, mais azul",
-  "nuvem-tempestade": "Tempestade provável",
 }
 
 function itensDaLegenda(
@@ -514,10 +556,8 @@ function itensDaLegenda(
   focos: { recente: boolean }[],
   alertas: { recente: boolean }[],
   estacoes: boolean,
+  /** os círculos de temperatura (na cena da chuva eles mostram a chuva, e a amostra está no painel) */
   clima: boolean,
-  modoClima: ModoClima,
-  /** as classes de chuva nas nuvens que passam agora; null sem nuvens no mapa */
-  nuvens: ClasseChuva[] | null,
 ): ItemLegenda[] {
   const itens: ItemLegenda[] = ["limite"]
   if (vizinhos) itens.push("vizinhos")
@@ -528,13 +568,8 @@ function itensDaLegenda(
   if (focos.some((f) => !f.recente)) itens.push("foco-mes")
   if (alertas.some((a) => a.recente)) itens.push("alerta-mes")
   if (alertas.some((a) => !a.recente)) itens.push("alerta-ano")
-  if (clima) itens.push(modoClima === "chuva" ? "clima-chuva" : "clima")
+  if (clima) itens.push("clima")
   if (estacoes) itens.push("estacao")
-  if (nuvens) {
-    itens.push("nuvem")
-    if (nuvens.some((c) => c !== "tempestade")) itens.push("nuvem-chuva")
-    if (nuvens.includes("tempestade")) itens.push("nuvem-tempestade")
-  }
   return itens
 }
 
@@ -564,18 +599,8 @@ function Amostra({ item }: { item: ItemLegenda }) {
     // do leve ao cheio, como os círculos no mapa
     case "clima":
       return <span className="h-3.5 w-3.5 rounded-full ring-1 ring-foreground/20" style={{ background: `linear-gradient(135deg, color-mix(in srgb, var(--color-crit) ${MISTURA_LEVE}%, var(--color-card)), var(--color-crit))` }} />
-    case "clima-chuva":
-      return <span className="h-3.5 w-3.5 rounded-full ring-1 ring-foreground/20" style={{ background: `linear-gradient(135deg, color-mix(in srgb, var(--color-water) ${MISTURA_LEVE}%, var(--color-card)), var(--color-water))` }} />
     case "estacao":
       return <span className="h-3 w-3 rounded-full" style={{ background: "var(--color-water)" }} />
-    // a nuvem sem chuva é branca meio apagada no mapa; na legenda branca, um fio grafite leve por fora (branco sobre branco nunca)
-    case "nuvem":
-      return <span className="h-3 w-3.5 rounded-full bg-card ring-1 ring-foreground/25" />
-    // do azul claro ao cheio, como no mapa
-    case "nuvem-chuva":
-      return <span className="h-3 w-3.5 rounded-full ring-1 ring-foreground/15" style={{ background: "linear-gradient(90deg, color-mix(in srgb, var(--color-water) 40%, var(--color-card)), var(--color-water))" }} />
-    case "nuvem-tempestade":
-      return <span className="h-3 w-3.5 rounded-full" style={{ background: "var(--color-crit)" }} />
   }
 }
 
@@ -583,11 +608,10 @@ function Amostra({ item }: { item: ItemLegenda }) {
  * a legenda do mapa: só o que está desenhado agora. É consulta, não notícia: pequena, translúcida, sem borda e em cinza, para
  * não disputar o olhar com o painel e com o mapa (correção: "pode ser menor e mais discreta")
  */
-function Legenda({ itens, tempoNuvens }: { itens: ItemLegenda[]; tempoNuvens: TempoNuvens | null }) {
+function Legenda({ itens }: { itens: ItemLegenda[] }) {
   return (
     <div className="absolute rounded-lg bg-card/80 px-2 py-1.5 shadow-control backdrop-blur-sm" style={{ right: MARGEM, bottom: MARGEM + 16 }}>
       <p className="text-[10px] font-medium text-muted-foreground">No mapa</p>
-      {tempoNuvens && <TempoDasNuvens t={tempoNuvens} />}
       <ul className="mt-1 space-y-0.5">
         {itens.map((i) => (
           <li key={i} className="flex items-center gap-1.5 text-[10px] leading-tight text-muted-foreground">
@@ -598,46 +622,6 @@ function Legenda({ itens, tempoNuvens }: { itens: ItemLegenda[]; tempoNuvens: Te
           </li>
         ))}
       </ul>
-    </div>
-  )
-}
-
-interface TempoNuvens {
-  de: Date
-  ate: Date
-  indice: number
-  total: number
-  completo: boolean
-}
-
-/**
- * de quando são as nuvens que passam no mapa: o intervalo das duas horas, fixo, e um ponto que anda com a imagem da vez. Um
- * horário que trocasse a cada meio segundo piscaria; o ponto diz o mesmo sem ler. Enquanto as imagens mais velhas chegam, diz
- * que está preparando.
- */
-function TempoDasNuvens({ t }: { t: TempoNuvens }) {
-  const reduzir = useReducedMotion()
-  const fracao = t.total > 1 ? t.indice / (t.total - 1) : 1
-  return (
-    <div className="mt-1 pb-0.5">
-      <p className="text-[10px] leading-tight text-muted-foreground">
-        {t.completo && t.total > 1 ? (
-          <>
-            Nuvens das <span className="font-mono tabular-nums">{format(t.de, "HH:mm")}</span> às <span className="font-mono tabular-nums">{format(t.ate, "HH:mm")}</span>
-          </>
-        ) : (
-          <>
-            Nuvens das <span className="font-mono tabular-nums">{format(t.ate, "HH:mm")}</span>; preparando as das últimas horas
-          </>
-        )}
-      </p>
-      <div className="relative mt-1 h-px w-full bg-border">
-        <span
-          aria-hidden
-          className="absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary"
-          style={{ left: `${fracao * 100}%`, transition: reduzir ? undefined : "left 450ms ease-out" }}
-        />
-      </div>
     </div>
   )
 }

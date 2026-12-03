@@ -1,34 +1,19 @@
 import { db } from '@/db'
-import { sql, type SQL } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import type { Geometry } from 'geojson'
-import type { AlertaTela, Bbox, ClasseUnidade, EstacaoTela, FocoTela, UnidadeTela } from '@/lib/tela/boletim'
+import type { AlertaTela, Bbox, ClasseUnidade, EstacaoClima, EstacaoTela, FocoTela, NuvensTela, UnidadeTela } from '@/lib/tela/boletim'
 
 // O que a tela (TV) precisa, numa leitura só. A tela mostra o MUNICÍPIO, não a região inteira: a região "Bonito e Rio da Prata"
 // soma a bacia do Rio da Prata, e a TV fica na sala do secretário de Bonito. A área é a camada da região com "município" e o nome
 // do município da região (metadata.identity.municipio) no nome, como "Municipio de Bonito"; região sem essa camada usa o contorno
 // dela mesma. Focos e alertas são os ligados à região que caem dentro da área; o alerta conta só o pedaço de dentro.
 
-/** a área da tela, em SIRGAS 2000 (o sistema dos focos e dos alertas) */
-function area(regiaoId: number): SQL {
-  return sql`(
-    SELECT COALESCE(
-      (SELECT ST_Multi(ST_Union(ST_Transform(
-          CASE WHEN ST_SRID(d.geom) = 0 THEN ST_SetSRID(d.geom, 4326) ELSE d.geom END, 4674)))
-        FROM monitoramento.layer_catalog c
-        JOIN monitoramento.layer_data d ON d.layer_id = c.id
-        JOIN monitoramento.regioes r ON r.id = c.regiao_id
-        WHERE c.regiao_id = ${regiaoId}
-          AND translate(lower(c.name), 'íáâãéêóôõúç', 'iaaaeeooouc') LIKE '%munic%'
-          AND r.metadata->'identity'->>'municipio' IS NOT NULL
-          AND translate(lower(c.name), 'íáâãéêóôõúç', 'iaaaeeooouc')
-              LIKE '%' || translate(lower(r.metadata->'identity'->>'municipio'), 'íáâãéêóôõúç', 'iaaaeeooouc') || '%'),
-      (SELECT ST_Transform(geom, 4674) FROM monitoramento.regioes WHERE id = ${regiaoId})
-    )
-  )`
-}
-
-/** a área limpa: só a parte de polígono, válida */
-const areaLimpa = (regiaoId: number) => sql`ST_CollectionExtract(ST_MakeValid(${area(regiaoId)}), 3)`
+/**
+ * a área da tela, em SIRGAS 2000 (o sistema dos focos e dos alertas), só a parte de polígono, válida. A regra mora no banco
+ * (monitoramento.tela_area, migration 0018) porque as funções do tempo (tela-clima-sync, tela-nuvens-sync) usam a mesma: a máscara
+ * das nuvens e o "dentro do município" das estações batem com o contorno desenhado.
+ */
+const areaLimpa = (regiaoId: number) => sql`monitoramento.tela_area(${regiaoId})`
 
 export interface AreaTela {
   id: number
@@ -230,4 +215,51 @@ export async function regiaoPadraoDaTela(tenantId: string, isSuperadmin: boolean
     LIMIT 1
   `)
   return r.rows[0]?.id ?? null
+}
+
+/**
+ * As estações de tempo dentro do município, como a função tela-clima-sync deixou (migration 0018): da mais perto da sede para a
+ * mais longe, só as de leitura válida (a estação desligada, ou a leitura velha porque a função parou, some sozinha).
+ */
+export async function lerClimaTela(regiaoId: number): Promise<EstacaoClima[]> {
+  const r = await db.execute<{
+    estacao: string; lon: number; lat: number; temperatura: number | null; t_max_24h: number | null; t_min_24h: number | null
+    chuva_24h: number | null; chuva_agora: number | null; vento_de: number | null; vento_kmh: number | null; leitura_em: string | Date
+    chuva_horas: { fim: string; mm: number }[] | null
+  }>(sql`
+    -- a chuva por hora pela linha inteira em JSON: a coluna é da migration 0019, e sem ela a TV continua (só sem as horas)
+    SELECT estacao, lon, lat, temperatura, t_max_24h, t_min_24h, chuva_24h, chuva_agora, vento_de, vento_kmh, leitura_em,
+           to_jsonb(e) -> 'chuva_horas' AS chuva_horas
+    FROM monitoramento.tela_clima_estacoes e
+    WHERE regiao_id = ${regiaoId} AND vale_ate > now() AND leitura_em IS NOT NULL
+    ORDER BY distancia_km NULLS LAST, estacao
+  `)
+  const n = (v: number | null) => (v == null ? null : Number(v))
+  return r.rows.map((e) => ({
+    id: e.estacao,
+    ponto: [Number(e.lon), Number(e.lat)],
+    temperatura: n(e.temperatura),
+    tMax24h: n(e.t_max_24h),
+    tMin24h: n(e.t_min_24h),
+    chuva24h: n(e.chuva_24h),
+    chuvaAgora: n(e.chuva_agora),
+    chuvaHoras: Array.isArray(e.chuva_horas) ? e.chuva_horas.map((h) => ({ fim: String(h.fim), mm: Number(h.mm) })) : null,
+    ventoDe: n(e.vento_de),
+    ventoKmh: n(e.vento_kmh),
+    leituraEm: new Date(e.leitura_em).toISOString(),
+  }))
+}
+
+/** as imagens das nuvens que a função tela-nuvens-sync deixou prontas: as 6 mais novas, da mais velha para a mais nova */
+export async function lerNuvensTela(regiaoId: number): Promise<NuvensTela | null> {
+  const r = await db.execute<{ quando: string | Date; url: string; cantos: NuvensTela['cantos']; leitura: NuvensTela['quadros'][number]['leitura'] }>(sql`
+    SELECT quando, url, cantos, leitura FROM monitoramento.tela_nuvens
+    WHERE regiao_id = ${regiaoId} AND jsonb_typeof(cantos) = 'array' AND jsonb_typeof(leitura) = 'object'
+    ORDER BY quando DESC
+    LIMIT 6
+  `)
+  if (r.rows.length === 0) return null
+  const quadros = r.rows.map((q) => ({ quando: new Date(q.quando).toISOString(), url: q.url, leitura: q.leitura })).reverse()
+  // os cantos da imagem mais nova (mudam só se a área da região mudar)
+  return { cantos: r.rows[0].cantos, quadros }
 }

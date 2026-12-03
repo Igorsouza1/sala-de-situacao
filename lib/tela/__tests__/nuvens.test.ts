@@ -1,25 +1,25 @@
 import type { Polygon } from "geojson"
+// O cálculo das nuvens mora na Edge Function (supabase/functions/_shared/tela-nuvens.ts, sem dependência, para rodar no Deno); a
+// frase e a tendência, no app (lib/tela/nuvens.ts). O teste é um só, porque a frase lê o que o cálculo produz.
 import {
   areaDasNuvens,
   classeChuva,
   desenharNuvens,
   doPixel,
-  fraseDoSatelite,
-  horarioAnterior,
+  ESPACO_MIN,
+  horariosDaJanela,
   lerNuvens,
   mascaraDoMunicipio,
   montarCampo,
+  PALETA_IR,
   paraPixel,
   rumo,
   temperaturaDaCor,
-  tendencia,
   urlLadrilho,
   ZOOM_NATIVO,
   type AreaNuvens,
-  type LeituraNuvens,
-  type Rumo,
-} from "@/lib/tela/nuvens"
-import { PALETA_IR } from "@/lib/tela/paleta-ir"
+} from "@/supabase/functions/_shared/tela-nuvens"
+import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia, type LeituraNuvens, type Rumo } from "@/lib/tela/nuvens"
 
 // a caixa de Bonito (o município, não a região)
 const BONITO: [number, number, number, number] = [-56.88, -21.45, -56.08, -20.48]
@@ -61,9 +61,15 @@ describe("o lugar das nuvens", () => {
     expect(a.cantos[2][1]).toBeLessThan(BONITO[1] - 0.7)
   })
 
-  it("o endereço da imagem e o horário de 10 em 10 minutos", () => {
-    const t = horarioAnterior(new Date(Date.UTC(2026, 11, 3, 18, 47, 12)), 2)
-    expect(t.toISOString()).toBe("2026-12-03T18:20:00.000Z")
+  it("as duas horas de imagens, de 20 em 20 minutos, a partir da que já deve estar publicada", () => {
+    const janela = horariosDaJanela(new Date(Date.UTC(2026, 11, 3, 18, 47, 12)))
+    expect(janela.map((t) => t.toISOString().slice(11, 16))).toEqual(["18:20", "18:00", "17:40", "17:20", "17:00", "16:40"])
+    // a TV conta o "vindo para cá" com o mesmo espaço entre as imagens
+    expect(ESPACO_NUVENS_MIN).toBe(ESPACO_MIN)
+  })
+
+  it("o endereço da imagem", () => {
+    const t = new Date(Date.UTC(2026, 11, 3, 18, 20))
     expect(urlLadrilho(t, 21, 35)).toBe(
       "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_Band13_Clean_Infrared/default/2026-12-03T18:20:00Z/GoogleMapsCompatible_Level6/6/35/21.png",
     )
