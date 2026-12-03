@@ -13,7 +13,6 @@ import {
   focosPorImovel,
   desatualizado,
   estadoEstacao,
-  focoDesdeOntem,
   intensidadeCalor,
   intensidadeChuva,
   intensidadeChuvaHora,
@@ -23,7 +22,6 @@ import {
   type DadosTela,
   type EstacaoClima,
   type PassoCena,
-  type UnidadeTela,
 } from "@/lib/tela/boletim"
 import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia } from "@/lib/tela/nuvens"
 import { MapaTela, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type Marca, type NuvensMapa } from "./mapa-tela"
@@ -246,10 +244,11 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     : null
   const satelite = sateliteDaCena(nuvens, nuvemDeAgora, quadroNuvem)
 
-  // o mapa mostra tudo o que temos, o tempo todo; a idade fica na intensidade (o recente cheio, o velho claro)
+  // o mapa mostra os últimos 30 dias, o tempo todo, num estilo só: é uma sala de situação (pedido: "30 dias é o suficiente";
+  // o mês e o ano juntos confundiam)
   const hoje = new Date(minuto * 60_000)
   const focosMapa = useMemo(
-    () => (dados?.focos ?? []).map((f) => ({ ponto: [f.lon, f.lat] as [number, number], recente: focoDesdeOntem(f, hoje) })),
+    () => (dados?.focos ?? []).map((f) => ({ ponto: [f.lon, f.lat] as [number, number] })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dados, minuto],
   )
@@ -266,7 +265,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     (cenas.find((c) => c.id === assunto)?.passos ?? []).flatMap((p) => (p.imovel ? [p.imovel] : []))
   const voltas = { focos: ordemDosImoveis("focos"), desmatamento: ordemDosImoveis("desmatamento") }
   const alertasMapa = useMemo(
-    () => (dados?.alertas ?? []).map((a) => ({ geometria: a.geometria, recente: alertaDoMes(a, hoje) })),
+    () => (dados?.alertas ?? []).filter((a) => alertaDoMes(a, hoje)).map((a) => ({ geometria: a.geometria })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dados, minuto],
   )
@@ -277,7 +276,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   // a chuva e as nuvens não entram na legenda: o painel da cena da chuva já traz a amostra junto do que ela explica
   const legenda = dados
     ? itensDaLegenda(
-        dados.regiao.vizinhos != null, dados.regiao.unidades, focosMapa, alertasMapa, marcas.some((m) => m.id.startsWith("estacao-")),
+        dados.regiao.unidades.length > 0, focosMapa.length > 0, alertasMapa.length > 0, marcas.some((m) => m.id.startsWith("estacao-")),
         modoClima === "temperatura" && marcas.some((m) => m.id.startsWith("clima-")),
         imoveisDe && imoveisMapa.some((i) => i[imoveisDe]) ? imoveisDe : null,
       )
@@ -694,29 +693,28 @@ function marcasDoMapa(
   return marcas
 }
 
-type ItemLegenda = "limite" | "vizinhos" | "uc-parque" | "uc-monumento" | "uc-reserva" | "foco-recente" | "foco-mes" | "imovel-focos" | "alerta-mes" | "imovel-desmatamento" | "alerta-ano" | "clima" | "estacao"
+/**
+ * a legenda diz só o essencial (pedido: "confunde demais a cabeça, reduza o número de coisas dessa legenda"): os vizinhos saem
+ * (o tracejado fala sozinho), as três classes de unidade de conservação viram uma, e foco e desmatamento são um item cada, dos
+ * últimos 30 dias
+ */
+type ItemLegenda = "limite" | "unidades" | "foco" | "imovel-focos" | "alerta" | "imovel-desmatamento" | "clima" | "estacao"
 
 const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   limite: "Limite do município",
-  vizinhos: "Municípios vizinhos",
-  "uc-parque": "Parque nacional",
-  "uc-monumento": "Monumento natural",
-  "uc-reserva": "Reserva particular",
-  "foco-recente": "Foco de calor desde ontem",
-  "foco-mes": "Foco de calor no último mês",
+  unidades: "Unidade de conservação",
+  foco: "Foco de calor, últimos 30 dias",
   "imovel-focos": "Imóvel rural com foco",
+  alerta: "Desmatamento, últimos 30 dias",
   "imovel-desmatamento": "Imóvel rural com desmatamento",
-  "alerta-mes": "Desmatamento no último mês",
-  "alerta-ano": "Desmatamento no último ano",
   clima: "Temperatura: mais quente, mais vermelho",
   estacao: "Ponto de coleta no rio",
 }
 
 function itensDaLegenda(
-  vizinhos: boolean,
-  unidades: UnidadeTela[],
-  focos: { recente: boolean }[],
-  alertas: { recente: boolean }[],
+  unidades: boolean,
+  focos: boolean,
+  alertas: boolean,
   estacoes: boolean,
   /** os círculos de temperatura (na cena da chuva eles mostram a chuva, e a amostra está no painel) */
   clima: boolean,
@@ -724,15 +722,10 @@ function itensDaLegenda(
   imoveis: AssuntoImovel | null,
 ): ItemLegenda[] {
   const itens: ItemLegenda[] = ["limite"]
-  if (vizinhos) itens.push("vizinhos")
-  for (const classe of ["parque", "monumento", "reserva"] as const) {
-    if (unidades.some((u) => u.classe === classe)) itens.push(`uc-${classe}`)
-  }
-  if (focos.some((f) => f.recente)) itens.push("foco-recente")
-  if (focos.some((f) => !f.recente)) itens.push("foco-mes")
+  if (unidades) itens.push("unidades")
+  if (focos) itens.push("foco")
   if (imoveis === "focos") itens.push("imovel-focos")
-  if (alertas.some((a) => a.recente)) itens.push("alerta-mes")
-  if (alertas.some((a) => !a.recente)) itens.push("alerta-ano")
+  if (alertas) itens.push("alerta")
   if (imoveis === "desmatamento") itens.push("imovel-desmatamento")
   if (clima) itens.push("clima")
   if (estacoes) itens.push("estacao")
@@ -744,29 +737,26 @@ function Amostra({ item }: { item: ItemLegenda }) {
   switch (item) {
     case "limite":
       return <span className="h-[3px] w-4 rounded-full bg-card ring-1 ring-foreground/40" />
-    // no mapa o tracejado é branco sobre o satélite; na legenda branca ele vai em grafite claro, com o mesmo ritmo
-    case "vizinhos":
-      return <span className="w-4 border-t-[1.5px] border-dashed border-foreground/50" />
-    // o mesmo tom e o mesmo véu do mapa, com o fio branco; na legenda branca, um anel grafite bem leve deixa o fio ser visto
-    case "uc-parque":
-      return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/15" style={{ background: `color-mix(in srgb, var(--color-primary) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
-    case "uc-monumento":
-      return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/15" style={{ background: `color-mix(in srgb, var(--color-water) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
-    case "uc-reserva":
-      return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/15" style={{ background: `color-mix(in srgb, var(--color-mineral) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
-    case "foco-recente":
-      return <span className="h-2.5 w-2.5 rounded-full" style={{ background: "var(--color-crit)", boxShadow: "0 0 0 3px color-mix(in srgb, var(--color-crit) 25%, transparent)" }} />
-    case "foco-mes":
+    // as três classes do mapa numa amostra só, em faixas com os mesmos tons e o mesmo véu, com o fio branco; na legenda branca,
+    // um anel grafite bem leve deixa o fio ser visto
+    case "unidades": {
+      const veu = (cor: string) => `color-mix(in srgb, var(${cor}) ${OPACIDADE_UNIDADES * 100}%, transparent)`
+      return (
+        <span
+          className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/15"
+          style={{ background: `linear-gradient(135deg, ${veu("--color-primary")} 0 33%, ${veu("--color-water")} 33% 66%, ${veu("--color-mineral")} 66%)` }}
+        />
+      )
+    }
+    case "foco":
       return <span className="h-2 w-2 rounded-full" style={{ background: "var(--color-crit)", boxShadow: "0 0 0 1px color-mix(in srgb, var(--color-foreground) 20%, transparent)" }} />
     // o véu vermelho leve e o fio branco do mapa; na legenda branca, um anel grafite por fora deixa o fio ser visto
     case "imovel-focos":
       return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/30" style={{ background: "color-mix(in srgb, var(--color-crit) 22%, transparent)" }} />
     case "imovel-desmatamento":
       return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/30" style={{ background: "color-mix(in srgb, var(--color-warn) 22%, transparent)" }} />
-    case "alerta-mes":
+    case "alerta":
       return <span className="h-3 w-3 rounded-[2px] border border-foreground" style={{ background: "color-mix(in srgb, var(--color-warn) 65%, transparent)" }} />
-    case "alerta-ano":
-      return <span className="h-3 w-3 rounded-[2px] border border-foreground/50" style={{ background: "color-mix(in srgb, var(--color-warn) 45%, transparent)" }} />
     // do leve ao cheio, como os círculos no mapa
     case "clima":
       return <span className="h-3.5 w-3.5 rounded-full ring-1 ring-foreground/20" style={{ background: `linear-gradient(135deg, color-mix(in srgb, var(--color-crit) ${MISTURA_LEVE}%, var(--color-card)), var(--color-crit))` }} />

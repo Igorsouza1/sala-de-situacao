@@ -11,7 +11,7 @@ import type { Bbox, UnidadeTela } from "@/lib/tela/boletim"
 import { rgbDoToken } from "./cor-token"
 
 // O mapa da tela: o satélite suave (o padrão do mapa principal, DESIGN.md 13) no mapa inteiro, os vizinhos num tracejado leve, as unidades de conservação num tom por tipo, sem borda, o contorno do município por cima e
-// TUDO o que a tela tem para mostrar, o tempo todo: focos, alertas, estações e a chuva. O recente vem cheio; o mais velho, claro.
+// TUDO o que a tela tem para mostrar, o tempo todo: focos e alertas dos últimos 30 dias, estações e a chuva.
 // Ninguém mexe nele: sem controles, sem arrastar; a cada cena ele só voa até o enquadramento novo, devagar (DESIGN.md 8.4).
 
 const VOO_MS = 2400
@@ -54,12 +54,10 @@ export interface Folga {
 
 export interface PontoMapa {
   ponto: [number, number]
-  recente: boolean
 }
 
 export interface AreaMapa {
   geometria: Geometry | null
-  recente: boolean
 }
 
 /** uma etiqueta HTML presa num ponto do mapa (estação, chuva): desenhada pelo React, com as peças e os tokens do produto */
@@ -89,12 +87,12 @@ const vazio: FeatureCollection = { type: "FeatureCollection", features: [] }
 
 const focosFC = (focos: PontoMapa[]): FeatureCollection => ({
   type: "FeatureCollection",
-  features: focos.map((f) => ({ type: "Feature", properties: { recente: f.recente }, geometry: { type: "Point", coordinates: f.ponto } })),
+  features: focos.map((f) => ({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: f.ponto } })),
 })
 
 const alertasFC = (alertas: AreaMapa[]): FeatureCollection => ({
   type: "FeatureCollection",
-  features: alertas.flatMap((a) => (a.geometria ? [{ type: "Feature" as const, properties: { recente: a.recente }, geometry: a.geometria }] : [])),
+  features: alertas.flatMap((a) => (a.geometria ? [{ type: "Feature" as const, properties: {}, geometry: a.geometria }] : [])),
 })
 
 const imoveisFC = (imoveis: ImovelMapa[]): FeatureCollection => ({
@@ -109,7 +107,6 @@ const unidadesFC = (unidades: UnidadeTela[]): FeatureCollection => ({
   features: unidades.map((u) => ({ type: "Feature", properties: { classe: u.classe }, geometry: u.geometria })),
 })
 
-const recente = ["get", "recente"] as maplibregl.ExpressionSpecification
 
 export interface MapaTelaProps {
   contorno: Geometry | null
@@ -234,23 +231,20 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       // contorno do município: fio branco com uma sombra escura por fora, para ser visto sobre o mato e sobre o campo, de longe
       m.addLayer({ id: "contorno-sombra", type: "line", source: "contorno", paint: { "line-color": c.foreground, "line-width": 7, "line-opacity": 0.35, "line-blur": 3 } })
       m.addLayer({ id: "contorno", type: "line", source: "contorno", paint: { "line-color": c.card, "line-width": 2.5 } })
-      // alerta do último mês cheio; o do ano, claro (o mapa mostra tudo o que temos, a idade fica na intensidade)
-      m.addLayer({ id: "alertas-fundo", type: "fill", source: "alertas", paint: { "fill-color": c.warn, "fill-opacity": ["case", recente, 0.65, 0.45] } })
-      m.addLayer({ id: "alertas-borda", type: "line", source: "alertas", paint: { "line-color": c.foreground, "line-width": ["case", recente, 1.2, 1], "line-opacity": ["case", recente, 1, 0.7] } })
-      // o foco é leve mas visível (pedidos: "tá quase imperceptível", depois "ficou chamativo demais"): um ponto vermelho cheio com
-      // fio branco, que o separa do véu vermelho do imóvel e do mato. Só o de desde ontem ganha halo e é um pouco maior. Crescem um
-      // pouco com a aproximação, para não sumirem no imóvel de perto
-      const raio = (recenteR: number, mesR: number): maplibregl.ExpressionSpecification =>
-        ["interpolate", ["linear"], ["zoom"], 9, ["case", recente, recenteR, mesR], 15, ["case", recente, recenteR * 1.3, mesR * 1.3]]
-      m.addLayer({ id: "focos-halo", type: "circle", source: "focos", filter: recente, paint: { "circle-radius": raio(13, 13), "circle-color": c.crit, "circle-opacity": 0.2 } })
+      // o alerta de desmatamento dos últimos 30 dias (a tela só recebe esses), cheio e com borda
+      m.addLayer({ id: "alertas-fundo", type: "fill", source: "alertas", paint: { "fill-color": c.warn, "fill-opacity": 0.65 } })
+      m.addLayer({ id: "alertas-borda", type: "line", source: "alertas", paint: { "line-color": c.foreground, "line-width": 1.2 } })
+      // o foco dos últimos 30 dias, num estilo só, leve mas visível (pedidos: "tá quase imperceptível", depois "ficou chamativo
+      // demais"): um ponto vermelho cheio com fio branco, que o separa do véu vermelho do imóvel e do mato. Cresce um pouco com a
+      // aproximação, para não sumir no imóvel de perto
       m.addLayer({
         id: "focos",
         type: "circle",
         source: "focos",
         paint: {
-          "circle-radius": raio(5.5, 4.5),
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 5, 15, 6.5],
           "circle-color": c.crit,
-          "circle-opacity": ["case", recente, 1, 0.9],
+          "circle-opacity": 0.95,
           "circle-stroke-color": c.card,
           "circle-stroke-width": 1.5,
           "circle-stroke-opacity": 0.9,
