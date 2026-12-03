@@ -27,7 +27,7 @@ const BBOX: [number, number, number, number] = [-56.9, -21.4, -56.1, -20.5]
 const foco = (data: string, codImovel: string | null = null): FocoTela => ({ lat: -21, lon: -56.5, data, hora: "0412", codImovel })
 
 const base = (extra: Partial<DadosTela> = {}): DadosTela => ({
-  regiao: { id: 1, nome: "Bonito", uf: "MS", brasaoUrl: null, bbox: BBOX, centro: [-56.5, -21], contorno: null, vizinhos: null },
+  regiao: { id: 1, nome: "Bonito", uf: "MS", brasaoUrl: null, bbox: BBOX, centro: [-56.5, -21], contorno: null, vizinhos: null, unidades: [] },
   focos: [],
   alertas: [],
   estacoes: [],

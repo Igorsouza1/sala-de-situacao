@@ -70,12 +70,23 @@ export interface PrevisaoTela {
   dias: DiaPrevisao[]
 }
 
+/** a classe de uma unidade de conservação, que dá a cor dela no mapa */
+export type ClasseUnidade = "parque" | "monumento" | "reserva"
+
+/** uma unidade de conservação da área: parque nacional, monumento natural ou reserva particular (RPPN) */
+export interface UnidadeTela {
+  classe: ClasseUnidade
+  geometria: Geometry
+}
+
 export interface DadosTela {
   /** a área que a tela mostra: o município da região (Bonito), não a região inteira */
   regiao: {
     id: number; nome: string; uf: string | null; brasaoUrl: string | null; bbox: Bbox; centro: [number, number]; contorno: Geometry | null
     /** os limites dos municípios vizinhos, em linhas, sem o trecho colado no contorno; null sem a tabela ou sem vizinho */
     vizinhos: Geometry | null
+    /** as unidades de conservação (parque, monumentos, RPPNs); vazia sem a camada */
+    unidades: UnidadeTela[]
   }
   focos: FocoTela[]
   alertas: AlertaTela[]

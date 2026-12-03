@@ -1,9 +1,9 @@
 import { apiError, apiSuccess } from '@/lib/api/responses'
 import { resolveEnvironmentalReadScope } from '@/lib/api/environmental-read-scope'
-import { lerAlertasTela, lerAreaTela, lerEstacoesTela, lerFocosTela, lerVizinhosTela } from '@/lib/repositories/telaRepository'
+import { lerAlertasTela, lerAreaTela, lerEstacoesTela, lerFocosTela, lerUnidadesTela, lerVizinhosTela } from '@/lib/repositories/telaRepository'
 import { buscarPrevisao } from '@/lib/tela/previsao'
 import { buscarClima } from '@/lib/tela/clima'
-import type { DadosTela, EstacaoClima, PrevisaoTela } from '@/lib/tela/boletim'
+import type { DadosTela, EstacaoClima, PrevisaoTela, UnidadeTela } from '@/lib/tela/boletim'
 
 // GET /api/tela/boletim?regiao_id=N — tudo o que a tela (TV) mostra, numa resposta só: só a área do município da região. A TV monta as frases e as cenas
 // com a mesma regra pura (lib/tela/boletim.ts), para o "há 3 dias" andar com o relógio entre uma busca e outra.
@@ -18,7 +18,7 @@ export async function GET(request: Request) {
     const regiao = await lerAreaTela(regiaoId)
     if (!regiao) return apiError('Região não encontrada.', 404)
 
-    const [focos, alertas, estacoes, previsao, clima, vizinhos] = await Promise.all([
+    const [focos, alertas, estacoes, previsao, clima, vizinhos, unidades] = await Promise.all([
       lerFocosTela(regiaoId),
       lerAlertasTela(regiaoId),
       lerEstacoesTela(regiaoId, regiao.organizationId),
@@ -35,10 +35,15 @@ export async function GET(request: Request) {
         console.error('Municípios vizinhos indisponíveis:', error)
         return null
       }),
+      // as unidades de conservação também são fundo: sem a camada (migration 0017) ou com erro, o mapa fica sem elas
+      lerUnidadesTela(regiaoId).catch((error): UnidadeTela[] => {
+        console.error('Unidades de conservação indisponíveis:', error)
+        return []
+      }),
     ])
 
     const dados: DadosTela = {
-      regiao: { id: regiao.id, nome: regiao.nome, uf: regiao.uf, brasaoUrl: regiao.brasaoUrl, bbox: regiao.bbox, centro: regiao.centro, contorno: regiao.contorno, vizinhos },
+      regiao: { id: regiao.id, nome: regiao.nome, uf: regiao.uf, brasaoUrl: regiao.brasaoUrl, bbox: regiao.bbox, centro: regiao.centro, contorno: regiao.contorno, vizinhos, unidades },
       focos,
       alertas,
       estacoes,

@@ -1,7 +1,7 @@
 import { db } from '@/db'
 import { sql, type SQL } from 'drizzle-orm'
 import type { Geometry } from 'geojson'
-import type { AlertaTela, Bbox, EstacaoTela, FocoTela } from '@/lib/tela/boletim'
+import type { AlertaTela, Bbox, ClasseUnidade, EstacaoTela, FocoTela, UnidadeTela } from '@/lib/tela/boletim'
 
 // O que a tela (TV) precisa, numa leitura só. A tela mostra o MUNICÍPIO, não a região inteira: a região "Bonito e Rio da Prata"
 // soma a bacia do Rio da Prata, e a TV fica na sala do secretário de Bonito. A área é a camada da região com "município" e o nome
@@ -109,6 +109,26 @@ export async function lerVizinhosTela(regiaoId: number): Promise<Geometry | null
   `)
   const linhas = r.rows[0]?.linhas
   return linhas && "coordinates" in linhas && linhas.coordinates.length > 0 ? linhas : null
+}
+
+/**
+ * As unidades de conservação da região (a camada do catálogo com schema_config.source = 'cnuc', migration 0017), cada uma com a
+ * classe que dá a cor no mapa. Já vêm simplificadas a ~20 m no banco (~19 KB para as 7 de Bonito); sem a camada, lista vazia.
+ */
+export async function lerUnidadesTela(regiaoId: number): Promise<UnidadeTela[]> {
+  const r = await db.execute<{ classe: ClasseUnidade; geometria: Geometry }>(sql`
+    SELECT
+      CASE
+        WHEN d.properties->>'tipo' ILIKE 'parque%' THEN 'parque'
+        WHEN d.properties->>'tipo' ILIKE 'monumento%' THEN 'monumento'
+        ELSE 'reserva'
+      END AS classe,
+      ST_AsGeoJSON(ST_CollectionExtract(d.geom, 3), 4)::json AS geometria
+    FROM monitoramento.layer_catalog c
+    JOIN monitoramento.layer_data d ON d.layer_id = c.id
+    WHERE c.regiao_id = ${regiaoId} AND c.schema_config->>'source' = 'cnuc'
+  `)
+  return r.rows.filter((u) => u.geometria).map((u) => ({ classe: u.classe, geometria: u.geometria }))
 }
 
 export async function lerFocosTela(regiaoId: number): Promise<FocoTela[]> {

@@ -18,8 +18,9 @@ import {
   type Cena,
   type DadosTela,
   type EstacaoClima,
+  type UnidadeTela,
 } from "@/lib/tela/boletim"
-import { MapaTela, type Marca } from "./mapa-tela"
+import { MapaTela, OPACIDADE_UNIDADES, type Marca } from "./mapa-tela"
 import { CorpoDaCena, ICONE_CENA } from "./cenas"
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
 
@@ -161,7 +162,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const modoClima: ModoClima = atual?.id === "tempo" ? "chuva" : "temperatura"
   const marcas = dados ? marcasDoMapa(dados, hoje, escala, modoClima) : []
   const legenda = dados
-    ? itensDaLegenda(dados.regiao.vizinhos != null, focosMapa, alertasMapa, marcas.some((m) => m.id.startsWith("estacao-")), marcas.some((m) => m.id.startsWith("clima-")), modoClima)
+    ? itensDaLegenda(dados.regiao.vizinhos != null, dados.regiao.unidades, focosMapa, alertasMapa, marcas.some((m) => m.id.startsWith("estacao-")), marcas.some((m) => m.id.startsWith("clima-")), modoClima)
     : []
 
   return (
@@ -170,6 +171,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
         <MapaTela
           contorno={dados.regiao.contorno}
           vizinhos={dados.regiao.vizinhos}
+          unidades={dados.regiao.unidades}
           enquadrar={enquadrar}
           focos={focosMapa}
           alertas={alertasMapa}
@@ -450,11 +452,14 @@ function marcasDoMapa(dados: DadosTela, hoje: Date, escala: number, modo: ModoCl
   return marcas
 }
 
-type ItemLegenda = "limite" | "vizinhos" | "foco-recente" | "foco-mes" | "alerta-mes" | "alerta-ano" | "clima" | "clima-chuva" | "estacao"
+type ItemLegenda = "limite" | "vizinhos" | "uc-parque" | "uc-monumento" | "uc-reserva" | "foco-recente" | "foco-mes" | "alerta-mes" | "alerta-ano" | "clima" | "clima-chuva" | "estacao"
 
 const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   limite: "Limite do município",
   vizinhos: "Municípios vizinhos",
+  "uc-parque": "Parque nacional",
+  "uc-monumento": "Monumento natural",
+  "uc-reserva": "Reserva particular",
   "foco-recente": "Foco de calor desde ontem",
   "foco-mes": "Foco de calor no último mês",
   "alerta-mes": "Desmatamento no último mês",
@@ -466,6 +471,7 @@ const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
 
 function itensDaLegenda(
   vizinhos: boolean,
+  unidades: UnidadeTela[],
   focos: { recente: boolean }[],
   alertas: { recente: boolean }[],
   estacoes: boolean,
@@ -474,6 +480,9 @@ function itensDaLegenda(
 ): ItemLegenda[] {
   const itens: ItemLegenda[] = ["limite"]
   if (vizinhos) itens.push("vizinhos")
+  for (const classe of ["parque", "monumento", "reserva"] as const) {
+    if (unidades.some((u) => u.classe === classe)) itens.push(`uc-${classe}`)
+  }
   if (focos.some((f) => f.recente)) itens.push("foco-recente")
   if (focos.some((f) => !f.recente)) itens.push("foco-mes")
   if (alertas.some((a) => a.recente)) itens.push("alerta-mes")
@@ -491,6 +500,13 @@ function Amostra({ item }: { item: ItemLegenda }) {
     // no mapa o tracejado é branco sobre o satélite; na legenda branca ele vai em grafite claro, com o mesmo ritmo
     case "vizinhos":
       return <span className="w-4 border-t-[1.5px] border-dashed border-foreground/50" />
+    // o mesmo tom e o mesmo véu do mapa, sem borda
+    case "uc-parque":
+      return <span className="h-3 w-3 rounded-[2px]" style={{ background: `color-mix(in srgb, var(--color-primary) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
+    case "uc-monumento":
+      return <span className="h-3 w-3 rounded-[2px]" style={{ background: `color-mix(in srgb, var(--color-water) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
+    case "uc-reserva":
+      return <span className="h-3 w-3 rounded-[2px]" style={{ background: `color-mix(in srgb, var(--color-mineral) ${OPACIDADE_UNIDADES * 100}%, transparent)` }} />
     case "foco-recente":
       return <span className="h-2.5 w-2.5 rounded-full" style={{ background: "var(--color-crit)", boxShadow: "0 0 0 3px color-mix(in srgb, var(--color-crit) 25%, transparent)" }} />
     case "foco-mes":

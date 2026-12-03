@@ -7,13 +7,16 @@ import { useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import type { FeatureCollection, Geometry } from "geojson"
 import { STATIC_STYLES } from "@/components/map/helpers/basemaps"
-import type { Bbox } from "@/lib/tela/boletim"
+import type { Bbox, UnidadeTela } from "@/lib/tela/boletim"
 
-// O mapa da tela: o satélite suave (o padrão do mapa principal, DESIGN.md 13) no mapa inteiro, os vizinhos num tracejado leve, o contorno do município por cima e
+// O mapa da tela: o satélite suave (o padrão do mapa principal, DESIGN.md 13) no mapa inteiro, os vizinhos num tracejado leve, as unidades de conservação num tom por tipo, sem borda, o contorno do município por cima e
 // TUDO o que a tela tem para mostrar, o tempo todo: focos, alertas, estações e a chuva. O recente vem cheio; o mais velho, claro.
 // Ninguém mexe nele: sem controles, sem arrastar; a cada cena ele só voa até o enquadramento novo, devagar (DESIGN.md 8.4).
 
 const VOO_MS = 2400
+
+/** o véu das unidades de conservação: o bastante para tingir o satélite, pouco para não virar assunto */
+export const OPACIDADE_UNIDADES = 0.6
 
 export interface Folga {
   top: number
@@ -61,6 +64,9 @@ function cores() {
     crit: v("--color-crit"),
     warn: v("--color-warn"),
     card: v("--color-card"),
+    floresta: v("--color-primary"),
+    agua: v("--color-water"),
+    mineral: v("--color-mineral"),
     foreground: v("--color-foreground"),
   }
 }
@@ -77,12 +83,19 @@ const alertasFC = (alertas: AreaMapa[]): FeatureCollection => ({
   features: alertas.flatMap((a) => (a.geometria ? [{ type: "Feature" as const, properties: { recente: a.recente }, geometry: a.geometria }] : [])),
 })
 
+const unidadesFC = (unidades: UnidadeTela[]): FeatureCollection => ({
+  type: "FeatureCollection",
+  features: unidades.map((u) => ({ type: "Feature", properties: { classe: u.classe }, geometry: u.geometria })),
+})
+
 const recente = ["get", "recente"] as maplibregl.ExpressionSpecification
 
 export interface MapaTelaProps {
   contorno: Geometry | null
   /** os limites dos municípios vizinhos, em linhas */
   vizinhos: Geometry | null
+  /** as unidades de conservação (parque, monumentos, RPPNs) */
+  unidades: UnidadeTela[]
   enquadrar: Bbox
   focos: PontoMapa[]
   alertas: AreaMapa[]
@@ -91,13 +104,13 @@ export interface MapaTelaProps {
   folga: Folga
 }
 
-export function MapaTela({ contorno, vizinhos, enquadrar, focos, alertas, marcas, folga }: MapaTelaProps) {
+export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
   // os dados mais novos: quando o estilo termina de carregar, desenha o que já chegou
-  const atuais = useRef({ focos, alertas, contorno, vizinhos })
-  atuais.current = { focos, alertas, contorno, vizinhos }
+  const atuais = useRef({ focos, alertas, contorno, vizinhos, unidades })
+  atuais.current = { focos, alertas, contorno, vizinhos, unidades }
 
   const aplicar = (m: maplibregl.Map) => {
     const d = atuais.current
@@ -106,6 +119,7 @@ export function MapaTela({ contorno, vizinhos, enquadrar, focos, alertas, marcas
     fonte("alertas")?.setData(alertasFC(d.alertas))
     if (d.contorno) fonte("contorno")?.setData(d.contorno)
     fonte("vizinhos")?.setData(d.vizinhos ?? vazio)
+    fonte("unidades")?.setData(unidadesFC(d.unidades))
   }
 
   useEffect(() => {
@@ -122,7 +136,20 @@ export function MapaTela({ contorno, vizinhos, enquadrar, focos, alertas, marcas
     mapa.current = m
     m.on("load", () => {
       const c = cores()
-      for (const id of ["vizinhos", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
+      for (const id of ["unidades", "vizinhos", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
+      // as unidades de conservação: fundo, embaixo de tudo, como se fossem do próprio mapa. Um tom por tipo e sem borda: o parque
+      // na floresta, os monumentos (a gruta e o rio) na água, as reservas particulares no verde mineral. Dizem onde a terra é
+      // protegida sem competir com o fogo e o desmatamento, que são o assunto da tela
+      m.addLayer({
+        id: "unidades",
+        type: "fill",
+        source: "unidades",
+        paint: {
+          "fill-color": ["match", ["get", "classe"], "parque", c.floresta, "monumento", c.agua, c.mineral],
+          "fill-opacity": OPACIDADE_UNIDADES,
+          "fill-antialias": true,
+        },
+      })
       // os municípios vizinhos: tracejado branco, fino e meio apagado, embaixo de tudo. Diz onde o município acaba e o que vem
       // depois sem competir com o contorno (o trecho colado nele não vem: lerVizinhosTela)
       m.addLayer({
@@ -168,7 +195,7 @@ export function MapaTela({ contorno, vizinhos, enquadrar, focos, alertas, marcas
   useEffect(() => {
     if (mapa.current && pronto.current) aplicar(mapa.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focos, alertas, contorno, vizinhos])
+  }, [focos, alertas, contorno, vizinhos, unidades])
 
   // as etiquetas: o MapLibre segura a caixa no ponto; o React desenha dentro dela
   const [caixas, setCaixas] = useState<Record<string, HTMLElement>>({})
