@@ -6,6 +6,7 @@ import { ptBR } from "date-fns/locale"
 import type { Geometry } from "geojson"
 import { quando, turbidez, visibilidade } from "@/components/situacao/estado"
 import type { LeituraNuvens } from "./nuvens"
+import { caixaDoPonto, pontosDosRios, type LinhaDeRio, type TelemetriaRio } from "./rios"
 
 export type Tom = "ok" | "atencao" | "crit" | "neutro"
 export type Bbox = [number, number, number, number]
@@ -59,6 +60,8 @@ export interface EstacaoTela {
   data: string | null
   turbidez: number | null
   visibilidade: string | null
+  /** até que profundidade se vê o disco (Secchi vertical), em metros; null sem a medida */
+  secchi?: number | null
   /** onde a estação fica [lon, lat], para o mapa; null quando o catálogo não tem o ponto */
   ponto?: [number, number] | null
 }
@@ -141,6 +144,10 @@ export interface DadosTela {
    */
   alertasDeExemplo?: string[]
   estacoes: EstacaoTela[]
+  /** o nível dos rios pela telemetria da ANA (o Miranda); vazia sem leitura */
+  rios?: TelemetriaRio[]
+  /** as linhas dos rios com medição, para o mapa acender o rio da vez; vazia sem a camada dos rios */
+  linhasDosRios?: LinhaDeRio[]
   /** estações de tempo dentro do município; vazia sem a chave do Weather Underground ou sem estação ligada */
   clima: EstacaoClima[]
   previsao: PrevisaoTela | null
@@ -193,7 +200,7 @@ export interface Cena {
 }
 
 export interface PassoCena {
-  /** o imóvel que o passo aproxima (o código do CAR); null na visão geral */
+  /** o que o passo aproxima: o imóvel (o código do CAR) ou o ponto do rio (PontoDeRio.id); null na visão geral */
   imovel: string | null
   enquadrar: Bbox
   segundos: number
@@ -561,7 +568,7 @@ export const DIAS_FOCOS = 30
 /** quantos imóveis a cena aproxima, um de cada vez; os outros ficam contados numa linha (a TV não passa um minuto num assunto) */
 export const MAX_IMOVEIS_CENA = 4
 /** a visão dos 30 dias e cada imóvel aproximado, em segundos (dá tempo de o mapa voar, 2,4 s, e de ler o histórico) */
-export const SEGUNDOS_PASSO = { visao: 8, imovel: 9 } as const
+export const SEGUNDOS_PASSO = { visao: 8, imovel: 9, rio: 10 } as const
 
 /** um número por dia, de 30 dias atrás até hoje (31 traços: a janela inclui o dia de 30 dias atrás) */
 export function focosPorDia(focos: FocoTela[], hoje: Date): number[] {
@@ -830,9 +837,10 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
   const prev = previsao(d.previsao?.dias, hoje)
   const focos = estadoFocos(d.focos, hoje)
   const desm = estadoDesmatamento(d.alertas, hoje)
-  const estacoes = d.estacoes.map((e) => estadoEstacao(e, hoje))
-  const comColeta = estacoes.filter((e) => e.recente)
-  const rioPior = [...comColeta].sort((a, b) => PESO[a.tom] - PESO[b.tom])[0]
+  // os rios: o nível do Miranda (telemetria) e as coletas; o pior com medida de agora vai para a abertura
+  const pontosRio = pontosDosRios(d.rios ?? [], d.estacoes, hoje)
+  const rioPior = pontosRio.filter((p) => p.estado.recente).sort((a, b) => PESO[a.estado.tom] - PESO[b.estado.tom])
+    .map((p) => ({ tom: p.estado.tom, titulo: p.titulo, frase: p.estado.frase }))[0]
 
   const manchetes: Manchete[] = [
     { assunto: "chuva" as const, ...chuva },
@@ -921,16 +929,24 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
     })
   }
 
-  if (comColeta.length > 0) {
+  // os rios (pedido: "uma visão tipo o zoom do desmatamento: status do Miranda, do Formoso, com o que tiver de dados"): a visão do
+  // município com todos os pontos, depois o mapa aproxima o trecho de cada rio onde se mede. Aparece com uma medida de agora
+  if (pontosRio.some((p) => p.estado.recente)) {
+    const comPonto = pontosRio.filter((p) => p.ponto)
+    const passos: PassoCena[] = [
+      { imovel: null, enquadrar: regiao, segundos: SEGUNDOS_PASSO.visao },
+      ...comPonto.map((p) => ({ imovel: p.id, enquadrar: caixaDoPonto(p.ponto!), segundos: SEGUNDOS_PASSO.rio })),
+    ]
     cenas.push({
       id: "rios",
       titulo: "Rios",
       tom: rioPior?.tom ?? "neutro",
-      frase: rioPior ? `${rioPior.titulo}: ${rioPior.frase.charAt(0).toLowerCase()}${rioPior.frase.slice(1)}` : "Sem coleta recente",
-      fonte: "Coletas de campo",
-      linhas: estacoes.map(({ recente: _r, ...l }) => l),
+      frase: rioPior ? `${rioPior.titulo}: ${rioPior.frase.charAt(0).toLowerCase()}${rioPior.frase.slice(1)}` : "Sem medida recente",
+      fonte: pontosRio.some((p) => p.telemetria) ? "Telemetria da ANA e coletas de campo" : "Coletas de campo",
+      linhas: pontosRio.map((p) => ({ tom: p.estado.tom, titulo: p.titulo, frase: p.estado.frase, apoio: p.estado.apoio })),
       enquadrar: regiao,
-        segundos: SEGUNDOS_CENA,
+      segundos: passos.length > 1 ? passos.reduce((s, p) => s + p.segundos, 0) : SEGUNDOS_CENA,
+      passos: passos.length > 1 ? passos : undefined,
     })
   }
 

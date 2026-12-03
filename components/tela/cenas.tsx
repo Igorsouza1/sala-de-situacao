@@ -25,7 +25,6 @@ import {
   nomeDoImovel,
   diaDaPrevisao,
   estadoDesmatamento,
-  estadoEstacao,
   estadoFocos,
   intensidadeCalor,
   daEsquerdaParaDireita,
@@ -39,6 +38,7 @@ import {
   type Tom,
 } from "@/lib/tela/boletim"
 import type { ClasseChuva } from "@/lib/tela/nuvens"
+import { DIAS_NIVEL, metros, nivelDosDias, pontosDosRios, reguaDoMes, type PontoDeRio, type TelemetriaRio } from "@/lib/tela/rios"
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
 import { PASSO_NUVENS_MS } from "./use-nuvens"
 
@@ -971,18 +971,107 @@ function CenaDesmatamento({ cena, dados, hoje, passo }: { cena: Cena; dados: Dad
   )
 }
 
-function CenaRios({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
+/**
+ * o nível dos últimos dias, de hora em hora, com a linha do "normal" do mês (até onde ele chega em 9 de cada 10 dias): acima dela,
+ * o rio está alto para a época. Onde a estação ficou sem mandar, a linha se interrompe (não inventa o que não foi medido)
+ */
+function GraficoDoNivel({ t, hoje }: { t: TelemetriaRio; hoje: Date }) {
+  const pontos = nivelDosDias(t, hoje)
+  const r = reguaDoMes(hoje)
+  if (pontos.length < 2) return <p className="text-xs text-muted-foreground">Poucas leituras nos últimos dias</p>
+  const L = 240
+  const A = 56
+  const inicio = hoje.getTime() - DIAS_NIVEL * 86_400_000
+  const vMax = Math.max(r.p90, ...pontos.map((p) => p.cm)) * 1.08
+  const vMin = Math.min(r.p50, ...pontos.map((p) => p.cm)) * 0.85
+  const x = (iso: string) => ((new Date(iso).getTime() - inicio) / (hoje.getTime() - inicio)) * L
+  const y = (cm: number) => A - ((cm - vMin) / (vMax - vMin)) * A
+  // trechos contínuos: mais de 3 horas sem leitura corta a linha
+  const trechos: { quando: string; cm: number }[][] = []
+  pontos.forEach((p, i) => {
+    const antes = pontos[i - 1]
+    if (!antes || new Date(p.quando).getTime() - new Date(antes.quando).getTime() > 3 * 3_600_000) trechos.push([])
+    trechos[trechos.length - 1].push(p)
+  })
+  const linha = (tr: { quando: string; cm: number }[]) => tr.map((p, i) => `${i ? "L" : "M"}${x(p.quando).toFixed(1)},${y(p.cm).toFixed(1)}`).join("")
+  const area = (tr: { quando: string; cm: number }[]) => `${linha(tr)}L${x(tr[tr.length - 1].quando).toFixed(1)},${A}L${x(tr[0].quando).toFixed(1)},${A}Z`
+  const yNormal = y(r.p90)
   return (
-    <>
-      {dados.estacoes.map((s, i) => {
-        const e = estadoEstacao(s, hoje)
-        return (
-          <Cartao key={s.chave} titulo={s.nome} icone={Waves} tom={e.tom} ordem={i}>
-            <Frase frase={e.frase} apoio={e.apoio} />
-          </Cartao>
-        )
-      })}
-    </>
+    <div>
+      <div className="relative">
+        <svg viewBox={`0 0 ${L} ${A}`} preserveAspectRatio="none" className="block h-14 w-full overflow-visible" aria-hidden>
+          {trechos.map((tr, i) => (
+            <path key={`a${i}`} d={area(tr)} style={{ fill: "color-mix(in srgb, var(--color-water) 18%, transparent)" }} />
+          ))}
+          <line x1={0} x2={L} y1={yNormal} y2={yNormal} strokeDasharray="3 3" vectorEffect="non-scaling-stroke" style={{ stroke: "var(--color-muted-foreground)", strokeWidth: 1 }} />
+          {trechos.map((tr, i) => (
+            <path key={`l${i}`} d={linha(tr)} fill="none" vectorEffect="non-scaling-stroke" style={{ stroke: "var(--color-water)", strokeWidth: 2, strokeLinejoin: "round" }} />
+          ))}
+        </svg>
+        <span
+          className="absolute right-0 -translate-y-full pb-0.5 text-[10px] leading-none text-muted-foreground"
+          style={{ top: `${(yNormal / A) * 100}%` }}
+        >
+          Normal até {metros(r.p90)}
+        </span>
+      </div>
+      <div className="mt-1 flex justify-between text-[10px] leading-none text-muted-foreground" aria-hidden>
+        <span>Há {DIAS_NIVEL} dias</span>
+        <span>Agora</span>
+      </div>
+    </div>
+  )
+}
+
+/** a palavra curta do estado, com o ponto da cor (o tom é dito em cor e em palavra) */
+function ResumoDoRio({ p }: { p: PontoDeRio }) {
+  return (
+    <span className="flex items-center justify-end gap-1.5">
+      <span aria-hidden className="h-1.5 w-1.5 flex-none rounded-full" style={{ background: TOM_COR[p.estado.tom] }} />
+      {p.estado.resumo}
+    </span>
+  )
+}
+
+/**
+ * Os rios (pedido: "uma visão tipo o zoom do desmatamento, falando o status do Miranda, do Formoso: turbidez, o que tiver de
+ * dados"). Primeiro a visão do município com todos os pontos de medição; depois o mapa aproxima o trecho de cada rio onde se mede
+ * e a linha dele acende e abre aqui: o nível de hora em hora (a telemetria da ANA) ou a última coleta (turbidez, visibilidade).
+ */
+function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; hoje: Date; passo: number }) {
+  const pontos = pontosDosRios(dados.rios ?? [], dados.estacoes, hoje)
+  // a ordem dos passos é a do mapa (e do número no mapa); quem não tem ponto vem no fim, sem passo
+  const idsDosPassos = (cena.passos ?? []).slice(1).map((p) => p.imovel)
+  const daVez = [...idsDosPassos.flatMap((id) => pontos.filter((p) => p.id === id)), ...pontos.filter((p) => !idsDosPassos.includes(p.id))]
+  return (
+    <Cartao titulo="Rios agora" icone={Waves} tom={cena.tom} ordem={0} compacto>
+      <div className="-mx-3 -mb-1 space-y-1.5">
+        {daVez.map((p, i) => {
+          const indice = idsDosPassos.indexOf(p.id)
+          return (
+            <LinhaImovel
+              key={p.id}
+              numero={i + 1}
+              nome={p.titulo}
+              resumo={<ResumoDoRio p={p} />}
+              larguraResumo="w-24"
+              ativa={indice >= 0 && passo === indice + 1}
+              duracaoMs={(cena.passos?.[indice + 1]?.segundos ?? 0) * 1000}
+              frase={p.estado.frase}
+              apoio={p.estado.apoio}
+              detalhe={
+                <div className="pt-3">
+                  {p.telemetria && <GraficoDoNivel t={p.telemetria} hoje={hoje} />}
+                  <p className={`text-[10px] leading-none text-muted-foreground ${p.telemetria ? "mt-2" : ""}`}>
+                    {p.telemetria ? `Medido na ${p.onde}, pela ANA, de 15 em 15 minutos` : `Coleta no ${p.onde}`}
+                  </p>
+                </div>
+              }
+            />
+          )
+        })}
+      </div>
+    </Cartao>
   )
 }
 
@@ -992,6 +1081,6 @@ export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "hora",
     case "tempo": return <CenaTempo dados={dados} hoje={hoje} satelite={satelite} fase={fase} duracaoMs={cena.segundos * 1000} />
     case "focos": return <CenaFocos cena={cena} dados={dados} hoje={hoje} passo={passo} />
     case "desmatamento": return <CenaDesmatamento cena={cena} dados={dados} hoje={hoje} passo={passo} />
-    case "rios": return <CenaRios dados={dados} hoje={hoje} />
+    case "rios": return <CenaRios cena={cena} dados={dados} hoje={hoje} passo={passo} />
   }
 }

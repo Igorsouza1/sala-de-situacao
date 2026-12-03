@@ -24,6 +24,7 @@ import {
   type PassoCena,
 } from "@/lib/tela/boletim"
 import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia } from "@/lib/tela/nuvens"
+import { pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
 import { MapaTela, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type Marca, type NuvensMapa } from "./mapa-tela"
 import { CorpoDaCena, ETAPA_MS, ICONE_CENA, type FaseChuva, type SateliteDaCena } from "./cenas"
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
@@ -272,11 +273,26 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   // na cena da chuva o círculo de cada estação mostra a chuva das 24 horas; nas outras, a temperatura agora. Enquanto as nuvens
   // passam, os círculos ficam (pedido): a chuva medida no chão e a nuvem no céu, juntas; o anel branco separa o círculo da nuvem
   const modoClima: ModoClima = !naChuva ? "temperatura" : fase === "hora" ? "chuva-hora" : "chuva"
-  const marcas = dados ? marcasDoMapa(dados, hoje, escala, modoClima, voltas, imoveisDe, passoAtual?.imovel ?? null) : []
+  // os rios: os pontos de medição na ordem dos passos da cena (é a ordem da lista e do número no mapa); o da vez acende no mapa
+  const naCenaDosRios = atual?.id === "rios"
+  const pontosRio = useMemo(
+    () => (dados ? pontosDosRios(dados.rios ?? [], dados.estacoes, hoje) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dados, minuto],
+  )
+  const ordemDosRios = (cenas.find((c) => c.id === "rios")?.passos ?? []).flatMap((p) => (p.imovel ? [p.imovel] : []))
+  const pontoDaVez = naCenaDosRios ? pontosRio.find((p) => p.id === passoAtual?.imovel) ?? null : null
+  const marcas = dados
+    ? marcasDoMapa(dados, hoje, escala, modoClima, voltas, imoveisDe, passoAtual?.imovel ?? null, {
+        pontos: ordemDosRios.flatMap((id) => pontosRio.filter((p) => p.id === id)), naCena: naCenaDosRios, daVez: pontoDaVez?.id ?? null,
+      })
+    : []
   // a chuva e as nuvens não entram na legenda: o painel da cena da chuva já traz a amostra junto do que ela explica
   const legenda = dados
     ? itensDaLegenda(
-        dados.regiao.unidades.length > 0, focosMapa.length > 0, alertasMapa.length > 0, marcas.some((m) => m.id.startsWith("estacao-")),
+        dados.regiao.unidades.length > 0, (dados.linhasDosRios ?? []).length > 0,
+        atual?.id === "focos" && focosMapa.length > 0, atual?.id === "desmatamento" && alertasMapa.length > 0,
+        marcas.some((m) => m.id.startsWith("estacao-")),
         modoClima === "temperatura" && marcas.some((m) => m.id.startsWith("clima-")),
         imoveisDe && imoveisMapa.some((i) => i[imoveisDe]) ? imoveisDe : null,
       )
@@ -299,6 +315,10 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           imoveisDe={imoveisDe}
           imovelAtivo={imoveisDe ? passoAtual?.imovel ?? null : null}
           zoomMax={passoAtual?.imovel ? ZOOM_IMOVEL : undefined}
+          rios={dados.linhasDosRios ?? []}
+          rioAceso={pontoDaVez?.rio ?? null}
+          focosVisiveis={atual?.id === "focos"}
+          alertasVisiveis={atual?.id === "desmatamento"}
         />
       )}
 
@@ -618,8 +638,27 @@ function marcasDoMapa(
   dados: DadosTela, hoje: Date, escala: number, modo: ModoClima,
   /** os imóveis da volta de cada cena, na ordem da lista do painel */
   voltas: Record<AssuntoImovel, string[]>, cenaDeImoveis: AssuntoImovel | null, imovelAtivo: string | null,
+  /** os pontos de medição dos rios, na ordem da cena; na cena dos rios ganham número e, na vez de cada um, o nome */
+  rios: { pontos: PontoDeRio[]; naCena: boolean; daVez: string | null },
 ): Marca[] {
   const marcas: Marca[] = []
+  rios.pontos.forEach((p, i) => {
+    if (!p.ponto) return
+    const daVez = rios.naCena && rios.daVez === p.id
+    marcas.push({
+      id: `rio-${p.id}`,
+      ponto: p.ponto,
+      ancora: "center",
+      conteudo: <NumeroDoImovel numero={i + 1} visivel={rios.naCena && !daVez} escala={escala} />,
+    })
+    marcas.push({
+      id: `rio-nome-${p.id}`,
+      ponto: p.ponto,
+      ancora: "bottom",
+      deslocar: [0, -10],
+      conteudo: <NomeDoImovel numero={i + 1} nome={`${p.titulo}: ${p.estado.resumo.toLowerCase()}`} visivel={daVez} escala={escala} />,
+    })
+  })
   for (const assunto of ["focos", "desmatamento"] as const) {
     voltas[assunto].forEach((cod, i) => {
       const imovel = (dados.imoveis ?? []).find((x) => x.cod === cod)
@@ -673,8 +712,10 @@ function marcasDoMapa(
     })
   }
   for (const e of dados.estacoes) {
-    if (!e.ponto) continue
+    // na cena dos rios os pontos já estão numerados; fora dela, só a coleta de agora ganha etiqueta
+    if (!e.ponto || rios.naCena) continue
     const estado = estadoEstacao(e, hoje)
+    if (!estado.recente) continue
     marcas.push({
       id: `estacao-${e.chave}`,
       ponto: e.ponto,
@@ -698,11 +739,12 @@ function marcasDoMapa(
  * (o tracejado fala sozinho), as três classes de unidade de conservação viram uma, e foco e desmatamento são um item cada, dos
  * últimos 30 dias
  */
-type ItemLegenda = "limite" | "unidades" | "foco" | "imovel-focos" | "alerta" | "imovel-desmatamento" | "clima" | "estacao"
+type ItemLegenda = "limite" | "unidades" | "rios" | "foco" | "imovel-focos" | "alerta" | "imovel-desmatamento" | "clima" | "estacao"
 
 const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   limite: "Limite do município",
   unidades: "Unidade de conservação",
+  rios: "Rio principal",
   foco: "Foco de calor, últimos 30 dias",
   "imovel-focos": "Imóvel rural com foco",
   alerta: "Desmatamento, últimos 30 dias",
@@ -713,6 +755,7 @@ const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
 
 function itensDaLegenda(
   unidades: boolean,
+  rios: boolean,
   focos: boolean,
   alertas: boolean,
   estacoes: boolean,
@@ -723,6 +766,7 @@ function itensDaLegenda(
 ): ItemLegenda[] {
   const itens: ItemLegenda[] = ["limite"]
   if (unidades) itens.push("unidades")
+  if (rios) itens.push("rios")
   if (focos) itens.push("foco")
   if (imoveis === "focos") itens.push("imovel-focos")
   if (alertas) itens.push("alerta")
@@ -748,6 +792,8 @@ function Amostra({ item }: { item: ItemLegenda }) {
         />
       )
     }
+    case "rios":
+      return <span className="h-[3px] w-4 rounded-full" style={{ background: "var(--color-water)" }} />
     case "foco":
       return <span className="h-2 w-2 rounded-full" style={{ background: "var(--color-crit)", boxShadow: "0 0 0 1px color-mix(in srgb, var(--color-foreground) 20%, transparent)" }} />
     // o véu vermelho leve e o fio branco do mapa; na legenda branca, um anel grafite por fora deixa o fio ser visto

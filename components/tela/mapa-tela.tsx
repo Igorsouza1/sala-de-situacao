@@ -95,6 +95,11 @@ function cores() {
     card: v("--color-card"),
     floresta: v("--color-primary"),
     agua: v("--color-water"),
+    // a água clareada com o branco do cartão: o azul do token some sobre a mata escura do satélite; este é visto de longe
+    aguaClara: (() => {
+      const [a, b] = [rgbDoToken("--color-water"), rgbDoToken("--color-card")]
+      return `rgb(${a.map((x, i) => Math.round(x * 0.65 + b[i] * 0.35)).join(", ")})`
+    })(),
     mineral: v("--color-mineral"),
     foreground: v("--color-foreground"),
   }
@@ -117,6 +122,11 @@ const imoveisFC = (imoveis: ImovelMapa[]): FeatureCollection => ({
   features: imoveis.flatMap((i) =>
     i.geometria ? [{ type: "Feature" as const, properties: { id: i.id, focos: i.focos, desmatamento: i.desmatamento }, geometry: i.geometria }] : [],
   ),
+})
+
+const riosFC = (rios: RioMapa[]): FeatureCollection => ({
+  type: "FeatureCollection",
+  features: rios.map((r) => ({ type: "Feature", properties: { nome: r.nome }, geometry: r.geometria })),
 })
 
 const unidadesFC = (unidades: UnidadeTela[]): FeatureCollection => ({
@@ -146,6 +156,17 @@ export interface MapaTelaProps {
   imovelAtivo?: string | null
   /** até onde o voo aproxima; sem ele, ZOOM_MAX */
   zoomMax?: number
+  /** os rios principais: sempre à vista, finos; o da vez na cena dos rios (`rioAceso`) acende */
+  rios?: RioMapa[]
+  rioAceso?: string | null
+  /** os focos e o desmatamento só aparecem na vez deles (pedido): fora da cena, apagam devagar */
+  focosVisiveis?: boolean
+  alertasVisiveis?: boolean
+}
+
+export interface RioMapa {
+  nome: string
+  geometria: Geometry
 }
 
 export type AssuntoImovel = "focos" | "desmatamento"
@@ -166,7 +187,7 @@ export interface NuvensMapa {
   visivel: boolean
 }
 
-export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX }: MapaTelaProps) {
+export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
@@ -174,8 +195,8 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
   const [carregado, setCarregado] = useState(false)
   const nuvensNoMapa = useRef(new Set<string>())
   // os dados mais novos: quando o estilo termina de carregar, desenha o que já chegou
-  const atuais = useRef({ focos, alertas, contorno, vizinhos, unidades, imoveis })
-  atuais.current = { focos, alertas, contorno, vizinhos, unidades, imoveis }
+  const atuais = useRef({ focos, alertas, contorno, vizinhos, unidades, imoveis, rios })
+  atuais.current = { focos, alertas, contorno, vizinhos, unidades, imoveis, rios }
   // o contorno aceso fica em duas camadas que se revezam: a que sai apaga enquanto a que entra acende (nada pisca)
   const aceso = useRef<{ camada: "a" | "b"; chave: string | null }>({ camada: "a", chave: null })
 
@@ -188,6 +209,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     fonte("vizinhos")?.setData(d.vizinhos ?? vazio)
     fonte("unidades")?.setData(unidadesFC(d.unidades))
     fonte("imoveis")?.setData(imoveisFC(d.imoveis))
+    fonte("rios")?.setData(riosFC(d.rios))
   }
 
   useEffect(() => {
@@ -206,7 +228,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     mapa.current = m
     m.on("load", () => {
       const c = cores()
-      for (const id of ["unidades", "vizinhos", "imoveis", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
+      for (const id of ["unidades", "vizinhos", "imoveis", "rios", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
       // as unidades de conservação: fundo, embaixo de tudo, como se fossem do próprio mapa. Um tom por tipo: o parque na floresta,
       // os monumentos (a gruta e o rio) na água, as reservas particulares no verde mineral. Um fio branco bem fino em volta separa
       // a área do satélite e deixa ver as pequenas. Dizem onde a terra é protegida sem competir com o fogo e o desmatamento
@@ -245,12 +267,21 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
         m.addLayer({ id: `imovel-${k}-sombra`, type: "line", source: "imoveis", filter: so, paint: { "line-color": c.foreground, "line-width": 6, "line-blur": 3, "line-opacity": 0, "line-opacity-transition": troca } })
         m.addLayer({ id: `imovel-${k}-fio`, type: "line", source: "imoveis", filter: so, paint: { "line-color": c.card, "line-width": 2.5, "line-opacity": 0, "line-opacity-transition": troca } })
       }
+      // os rios principais, sempre à vista (pedido): azul-água fino, para situar o resto; na cena dos rios o da vez acende, mais
+      // grosso, com um fio branco por fora que o separa do satélite (de longe, o rio é visto mesmo sobre a mata escura)
+      const trocaRio = { duration: TROCA_IMOVEIS_MS, delay: 0 }
+      const soNenhum: maplibregl.FilterSpecification = ["==", ["get", "nome"], ""]
+      m.addLayer({ id: "rios", type: "line", source: "rios", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.aguaClara, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2.2, 14, 3.5], "line-opacity": 0.9 } })
+      m.addLayer({ id: "rio-aceso-fio", type: "line", source: "rios", filter: soNenhum, layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.card, "line-width": 8, "line-opacity": 0, "line-opacity-transition": trocaRio } })
+      m.addLayer({ id: "rio-aceso", type: "line", source: "rios", filter: soNenhum, layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.agua, "line-width": 4.5, "line-opacity": 0, "line-opacity-transition": trocaRio } })
       // contorno do município: fio branco com uma sombra escura por fora, para ser visto sobre o mato e sobre o campo, de longe
       m.addLayer({ id: "contorno-sombra", type: "line", source: "contorno", paint: { "line-color": c.foreground, "line-width": 7, "line-opacity": 0.35, "line-blur": 3 } })
       m.addLayer({ id: "contorno", type: "line", source: "contorno", paint: { "line-color": c.card, "line-width": 2.5 } })
       // o alerta de desmatamento dos últimos 30 dias (a tela só recebe esses), cheio e com borda
-      m.addLayer({ id: "alertas-fundo", type: "fill", source: "alertas", paint: { "fill-color": c.warn, "fill-opacity": 0.65 } })
-      m.addLayer({ id: "alertas-borda", type: "line", source: "alertas", paint: { "line-color": c.foreground, "line-width": 1.2 } })
+      // os dois só aparecem na vez deles (focosVisiveis, alertasVisiveis): começam apagados e o efeito acende
+      const vez = { duration: TROCA_IMOVEIS_MS, delay: 0 }
+      m.addLayer({ id: "alertas-fundo", type: "fill", source: "alertas", paint: { "fill-color": c.warn, "fill-opacity": 0, "fill-opacity-transition": vez } })
+      m.addLayer({ id: "alertas-borda", type: "line", source: "alertas", paint: { "line-color": c.foreground, "line-width": 1.2, "line-opacity": 0, "line-opacity-transition": vez } })
       // o foco dos últimos 30 dias, num estilo só, leve mas visível (pedidos: "tá quase imperceptível", depois "ficou chamativo
       // demais"): um ponto vermelho cheio com fio branco, que o separa do véu vermelho do imóvel e do mato. Cresce um pouco com a
       // aproximação, para não sumir no imóvel de perto
@@ -261,10 +292,12 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
         paint: {
           "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 5, 15, 6.5],
           "circle-color": c.crit,
-          "circle-opacity": 0.95,
+          "circle-opacity": 0,
+          "circle-opacity-transition": vez,
           "circle-stroke-color": c.card,
           "circle-stroke-width": 1.5,
-          "circle-stroke-opacity": 0.9,
+          "circle-stroke-opacity": 0,
+          "circle-stroke-opacity-transition": vez,
         },
       })
       pronto.current = true
@@ -286,7 +319,31 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
   useEffect(() => {
     if (mapa.current && pronto.current) aplicar(mapa.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focos, alertas, contorno, vizinhos, unidades, imoveis])
+  }, [focos, alertas, contorno, vizinhos, unidades, imoveis, rios])
+
+  // os rios aparecem na cena deles; o da vez acende (a troca de filtro é com a camada apagando e acendendo, sem piscar)
+  useEffect(() => {
+    const m = mapa.current
+    if (!m || !carregado || !pronto.current) return
+    const aceso = rioAceso
+    if (aceso) {
+      const so: maplibregl.FilterSpecification = ["==", ["get", "nome"], aceso]
+      m.setFilter("rio-aceso-fio", so)
+      m.setFilter("rio-aceso", so)
+    }
+    m.setPaintProperty("rio-aceso-fio", "line-opacity", aceso ? 0.85 : 0)
+    m.setPaintProperty("rio-aceso", "line-opacity", aceso ? 1 : 0)
+  }, [carregado, rioAceso])
+
+  // os focos e o desmatamento acendem na vez deles e apagam fora dela
+  useEffect(() => {
+    const m = mapa.current
+    if (!m || !carregado || !pronto.current) return
+    m.setPaintProperty("focos", "circle-opacity", focosVisiveis ? 0.95 : 0)
+    m.setPaintProperty("focos", "circle-stroke-opacity", focosVisiveis ? 0.9 : 0)
+    m.setPaintProperty("alertas-fundo", "fill-opacity", alertasVisiveis ? 0.65 : 0)
+    m.setPaintProperty("alertas-borda", "line-opacity", alertasVisiveis ? 1 : 0)
+  }, [carregado, focosVisiveis, alertasVisiveis])
 
   // os imóveis aparecem e somem com a cena do assunto deles; o da vez acende no lugar do anterior
   useEffect(() => {

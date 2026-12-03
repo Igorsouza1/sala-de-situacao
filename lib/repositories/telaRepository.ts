@@ -2,6 +2,7 @@ import { db } from '@/db'
 import { sql } from 'drizzle-orm'
 import type { Geometry } from 'geojson'
 import type { AlertaTela, Bbox, ClasseUnidade, EstacaoClima, EstacaoTela, FocoTela, ImovelTela, NuvensTela, UnidadeTela } from '@/lib/tela/boletim'
+import { DIAS_NIVEL, type LinhaDeRio, type TelemetriaRio } from '@/lib/tela/rios'
 
 // O que a tela (TV) precisa, numa leitura só. A tela mostra o MUNICÍPIO, não a região inteira: a região "Bonito e Rio da Prata"
 // soma a bacia do Rio da Prata, e a TV fica na sala do secretário de Bonito. A área é a camada da região com "município" e o nome
@@ -287,8 +288,52 @@ export async function lerAlertasTela(regiaoId: number): Promise<AlertaTela[]> {
  * A última coleta de cada estação da organização. A estação que tem ponto no mapa (camada com o mesmo nome) e cai fora da área
  * não entra: a TV de Bonito não fala de rio de outro município.
  */
+/** o Balneário Municipal de Bonito, no Rio Formoso, onde a coleta é feita (o catálogo não tem o ponto; banco do IHP, balnearios_passeios) */
+const PONTO_FORMOSO: [number, number] = [-56.44781, -21.17427]
+
+/** as estações de telemetria da ANA na tela: onde ficam e como se chamam (a tabela só guarda o código e as leituras) */
+const TELEMETRIA_RIOS: { estacao: string; nome: string; onde: string; ponto: [number, number] }[] = [
+  { estacao: '66900000', nome: 'Rio Miranda', onde: 'Estrada MT-738', ponto: [-56.0911, -20.7619] },
+]
+
+/**
+ * O nível dos rios pela telemetria da ANA (tela-rios-sync, migration 0021): a última leitura de cada hora dos últimos dias, da
+ * mais velha para a mais nova. Estação sem leitura nenhuma fica de fora; sem a tabela, a consulta falha e a rota segue sem rios.
+ */
+export async function lerRiosTela(): Promise<TelemetriaRio[]> {
+  const r = await db.execute<{ estacao: string; quando: string; cm: number; vazao: number | null }>(sql`
+    SELECT DISTINCT ON (estacao, date_trunc('hour', leitura_em)) estacao, leitura_em AS quando, nivel_cm AS cm, vazao_m3s AS vazao
+    FROM monitoramento.tela_rio_leituras
+    WHERE leitura_em >= now() - make_interval(days => ${DIAS_NIVEL + 1}) AND nivel_cm IS NOT NULL
+      AND estacao IN (${sql.join(TELEMETRIA_RIOS.map((t) => sql`${t.estacao}`), sql`, `)})
+    ORDER BY estacao, date_trunc('hour', leitura_em), leitura_em DESC
+  `)
+  return TELEMETRIA_RIOS.map((t) => ({
+    ...t,
+    leituras: r.rows
+      .filter((l) => l.estacao === t.estacao)
+      .map((l) => ({ quando: new Date(l.quando).toISOString(), cm: Number(l.cm), vazao: l.vazao == null ? null : Number(l.vazao) }))
+      .sort((a, b) => a.quando.localeCompare(b.quando)),
+  })).filter((t) => t.leituras.length > 0)
+}
+
+/**
+ * os rios principais (os que se chamam "Rio", sem os córregos), da camada dos rios da região (migration 0020), simplificados para a
+ * TV: ficam sempre à vista e o da vez acende na cena dos rios. Sem a camada, vazia
+ */
+export async function lerLinhasDosRios(regiaoId: number): Promise<LinhaDeRio[]> {
+  const r = await db.execute<{ nome: string; geometria: Geometry }>(sql`
+    SELECT d.properties->>'nome' AS nome, ST_AsGeoJSON(ST_SimplifyPreserveTopology(ST_Transform(d.geom, 4674), 0.0003), 4)::json AS geometria
+    FROM monitoramento.layer_catalog c
+    JOIN monitoramento.layer_data d ON d.layer_id = c.id
+    WHERE c.regiao_id = ${regiaoId} AND c.slug = 'rios-bonito'
+      AND d.properties->>'nome' LIKE 'Rio %'
+  `)
+  return r.rows.filter((l) => l.geometria).map((l) => ({ nome: l.nome, geometria: l.geometria }))
+}
+
 export async function lerEstacoesTela(regiaoId: number, organizationId: string): Promise<EstacaoTela[]> {
-  const r = await db.execute<{ chave: EstacaoTela['chave']; data: string | null; turbidez: string | null; visibilidade: string | null; fora: boolean; lon: number | null; lat: number | null }>(sql`
+  const r = await db.execute<{ chave: EstacaoTela['chave']; data: string | null; turbidez: string | null; secchi: string | null; visibilidade: string | null; fora: boolean; lon: number | null; lat: number | null }>(sql`
     WITH a AS (SELECT ${areaLimpa(regiaoId)} AS g),
     pontos AS (
       SELECT c.slug, ST_Transform(CASE WHEN ST_SRID(d.geom) = 0 THEN ST_SetSRID(d.geom, 4326) ELSE d.geom END, 4674) AS g
@@ -303,16 +348,17 @@ export async function lerEstacoesTela(regiaoId: number, organizationId: string):
       FROM pontos p CROSS JOIN a
       GROUP BY p.slug
     )
-    SELECT 'formoso' AS chave, data::text, turbidez::text, NULL AS visibilidade, false AS fora, NULL::float8 AS lon, NULL::float8 AS lat FROM (
-      SELECT data, turbidez FROM monitoramento.balneario_municipal
+    SELECT 'formoso' AS chave, data::text, turbidez::text, secchi_vertical::text AS secchi, NULL AS visibilidade, false AS fora,
+      ${PONTO_FORMOSO[0]}::float8 AS lon, ${PONTO_FORMOSO[1]}::float8 AS lat FROM (
+      SELECT data, turbidez, secchi_vertical FROM monitoramento.balneario_municipal
       WHERE tenant_id = ${organizationId}::uuid AND turbidez IS NOT NULL ORDER BY data DESC NULLS LAST LIMIT 1) b
     UNION ALL
-    SELECT 'prata', data::text, turbidez::text, NULL, COALESCE((SELECT fora FROM fora WHERE slug = 'deque-de-pedras'), false),
+    SELECT 'prata', data::text, turbidez::text, secchi_vertical::text, NULL, COALESCE((SELECT fora FROM fora WHERE slug = 'deque-de-pedras'), false),
       (SELECT lon FROM fora WHERE slug = 'deque-de-pedras'), (SELECT lat FROM fora WHERE slug = 'deque-de-pedras') FROM (
-      SELECT data, turbidez FROM monitoramento.deque_de_pedras
+      SELECT data, turbidez, secchi_vertical FROM monitoramento.deque_de_pedras
       WHERE tenant_id = ${organizationId}::uuid AND turbidez IS NOT NULL ORDER BY data DESC NULLS LAST LIMIT 1) d
     UNION ALL
-    SELECT 'cure', data::text, NULL, visibilidade, COALESCE((SELECT fora FROM fora WHERE slug = 'ponte-do-cure'), false),
+    SELECT 'cure', data::text, NULL, NULL, visibilidade, COALESCE((SELECT fora FROM fora WHERE slug = 'ponte-do-cure'), false),
       (SELECT lon FROM fora WHERE slug = 'ponte-do-cure'), (SELECT lat FROM fora WHERE slug = 'ponte-do-cure') FROM (
       SELECT data, visibilidade FROM monitoramento.ponte_do_cure
       WHERE tenant_id = ${organizationId}::uuid ORDER BY data DESC NULLS LAST LIMIT 1) p
@@ -325,6 +371,7 @@ export async function lerEstacoesTela(regiaoId: number, organizationId: string):
       nome: NOMES[e.chave],
       data: e.data,
       turbidez: e.turbidez == null ? null : Number(e.turbidez),
+      secchi: e.secchi == null ? null : Number(e.secchi),
       visibilidade: e.visibilidade,
       ponto: e.lon == null || e.lat == null ? null : [Number(e.lon), Number(e.lat)] as [number, number],
     }))
