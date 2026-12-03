@@ -1,0 +1,174 @@
+import { db } from '@/db'
+import { sql, type SQL } from 'drizzle-orm'
+import type { Geometry } from 'geojson'
+import type { AlertaTela, Bbox, EstacaoTela, FocoTela } from '@/lib/tela/boletim'
+
+// O que a tela (TV) precisa, numa leitura só. A tela mostra o MUNICÍPIO, não a região inteira: a região "Bonito e Rio da Prata"
+// soma a bacia do Rio da Prata, e a TV fica na sala do secretário de Bonito. A área é a camada da região com "município" e o nome
+// do município da região (metadata.identity.municipio) no nome, como "Municipio de Bonito"; região sem essa camada usa o contorno
+// dela mesma. Focos e alertas são os ligados à região que caem dentro da área; o alerta conta só o pedaço de dentro.
+
+/** a área da tela, em SIRGAS 2000 (o sistema dos focos e dos alertas) */
+function area(regiaoId: number): SQL {
+  return sql`(
+    SELECT COALESCE(
+      (SELECT ST_Multi(ST_Union(ST_Transform(
+          CASE WHEN ST_SRID(d.geom) = 0 THEN ST_SetSRID(d.geom, 4326) ELSE d.geom END, 4674)))
+        FROM monitoramento.layer_catalog c
+        JOIN monitoramento.layer_data d ON d.layer_id = c.id
+        JOIN monitoramento.regioes r ON r.id = c.regiao_id
+        WHERE c.regiao_id = ${regiaoId}
+          AND translate(lower(c.name), 'íáâãéêóôõúç', 'iaaaeeooouc') LIKE '%munic%'
+          AND r.metadata->'identity'->>'municipio' IS NOT NULL
+          AND translate(lower(c.name), 'íáâãéêóôõúç', 'iaaaeeooouc')
+              LIKE '%' || translate(lower(r.metadata->'identity'->>'municipio'), 'íáâãéêóôõúç', 'iaaaeeooouc') || '%'),
+      (SELECT ST_Transform(geom, 4674) FROM monitoramento.regioes WHERE id = ${regiaoId})
+    )
+  )`
+}
+
+/** a área limpa: só a parte de polígono, válida */
+const areaLimpa = (regiaoId: number) => sql`ST_CollectionExtract(ST_MakeValid(${area(regiaoId)}), 3)`
+
+export interface AreaTela {
+  id: number
+  /** o nome que a tela mostra: o município ("Bonito"), ou o nome da região quando ela não tem município */
+  nome: string
+  uf: string | null
+  brasaoUrl: string | null
+  organizationId: string
+  centro: [number, number]
+  bbox: Bbox
+  contorno: Geometry | null
+}
+
+export async function lerAreaTela(regiaoId: number): Promise<AreaTela | null> {
+  const r = await db.execute<{
+    id: number; nome: string; municipio: string | null; uf: string | null; brasao: string | null; organization_id: string
+    lon: number; lat: number; xmin: number; ymin: number; xmax: number; ymax: number; contorno: Geometry | null
+  }>(sql`
+    WITH a AS (SELECT ${areaLimpa(regiaoId)} AS g)
+    SELECT r.id, r.nome, r.organization_id,
+      r.metadata->'identity'->>'municipio' AS municipio,
+      r.metadata->'identity'->>'uf' AS uf,
+      r.metadata->'identity'->>'brasaoUrl' AS brasao,
+      ST_X(ST_PointOnSurface(a.g)) AS lon, ST_Y(ST_PointOnSurface(a.g)) AS lat,
+      ST_XMin(a.g) AS xmin, ST_YMin(a.g) AS ymin, ST_XMax(a.g) AS xmax, ST_YMax(a.g) AS ymax,
+      ST_AsGeoJSON(ST_SimplifyPreserveTopology(a.g, 0.0003), 5)::json AS contorno
+    FROM monitoramento.regioes r CROSS JOIN a
+    WHERE r.id = ${regiaoId} AND a.g IS NOT NULL AND NOT ST_IsEmpty(a.g)
+  `)
+  const row = r.rows[0]
+  if (!row) return null
+  return {
+    id: row.id,
+    nome: row.municipio?.trim() || row.nome,
+    uf: row.uf,
+    brasaoUrl: row.brasao,
+    organizationId: row.organization_id,
+    centro: [Number(row.lon), Number(row.lat)],
+    bbox: [Number(row.xmin), Number(row.ymin), Number(row.xmax), Number(row.ymax)],
+    contorno: row.contorno,
+  }
+}
+
+export async function lerFocosTela(regiaoId: number): Promise<FocoTela[]> {
+  const r = await db.execute<{ lat: number; lon: number; data: string; hora: string | null; cod_imovel: string | null }>(sql`
+    WITH a AS (SELECT ${areaLimpa(regiaoId)} AS g)
+    SELECT f.latitude AS lat, f.longitude AS lon, f.acq_date::text AS data, f.acq_time AS hora, f.cod_imovel
+    FROM monitoramento.raw_firms f CROSS JOIN a
+    WHERE f.acq_date >= CURRENT_DATE - 31
+      AND EXISTS (SELECT 1 FROM monitoramento.firms_regioes fr WHERE fr.firm_id = f.id AND fr.regiao_id = ${regiaoId})
+      AND ST_Intersects(f.geom, a.g)
+    ORDER BY f.acq_date DESC
+  `)
+  return r.rows
+    .filter((f) => f.lat != null && f.lon != null && f.data)
+    .map((f) => ({ lat: Number(f.lat), lon: Number(f.lon), data: f.data, hora: f.hora, codImovel: f.cod_imovel }))
+}
+
+export async function lerAlertasTela(regiaoId: number): Promise<AlertaTela[]> {
+  const r = await db.execute<{ id: number; ha: number | null; data: string; lon: number; lat: number; geometria: Geometry | null }>(sql`
+    WITH a AS (SELECT ${areaLimpa(regiaoId)} AS g),
+    dentro AS (
+      SELECT d.id, left(d.detectat, 10) AS data,
+        ST_CollectionExtract(ST_Intersection(ST_MakeValid(ST_Transform(d.geom, 4674)), a.g), 3) AS g
+      FROM monitoramento.desmatamento d CROSS JOIN a
+      WHERE d.detectat >= to_char(CURRENT_DATE - 366, 'YYYY-MM-DD')
+        AND d.geom IS NOT NULL
+        AND EXISTS (SELECT 1 FROM monitoramento.desmatamento_regioes dr WHERE dr.desmatamento_id = d.id AND dr.regiao_id = ${regiaoId})
+        AND ST_Intersects(ST_Transform(d.geom, 4674), a.g)
+    )
+    SELECT id, data, ST_Area(g::geography) / 10000 AS ha,
+      ST_X(ST_PointOnSurface(g)) AS lon, ST_Y(ST_PointOnSurface(g)) AS lat,
+      ST_AsGeoJSON(ST_SimplifyPreserveTopology(g, 0.00005), 6)::json AS geometria
+    FROM dentro
+    WHERE NOT ST_IsEmpty(g)
+    ORDER BY data DESC
+  `)
+  return r.rows.map((a) => ({
+    id: String(a.id),
+    ha: Number(a.ha ?? 0),
+    data: a.data,
+    centro: [Number(a.lon), Number(a.lat)] as [number, number],
+    geometria: a.geometria,
+  }))
+}
+
+/**
+ * A última coleta de cada estação da organização. A estação que tem ponto no mapa (camada com o mesmo nome) e cai fora da área
+ * não entra: a TV de Bonito não fala de rio de outro município.
+ */
+export async function lerEstacoesTela(regiaoId: number, organizationId: string): Promise<EstacaoTela[]> {
+  const r = await db.execute<{ chave: EstacaoTela['chave']; data: string | null; turbidez: string | null; visibilidade: string | null; fora: boolean; lon: number | null; lat: number | null }>(sql`
+    WITH a AS (SELECT ${areaLimpa(regiaoId)} AS g),
+    pontos AS (
+      SELECT c.slug, ST_Transform(CASE WHEN ST_SRID(d.geom) = 0 THEN ST_SetSRID(d.geom, 4326) ELSE d.geom END, 4674) AS g
+      FROM monitoramento.layer_catalog c
+      JOIN monitoramento.layer_data d ON d.layer_id = c.id
+      WHERE c.regiao_id = ${regiaoId} AND c.slug IN ('deque-de-pedras', 'ponte-do-cure') AND d.geom IS NOT NULL
+    ),
+    fora AS (
+      -- onde a estação fica (o ponto do catálogo, para o mapa) e se ela cai fora do município
+      SELECT p.slug, bool_and(NOT ST_Intersects(p.g, a.g)) AS fora,
+        ST_X(ST_PointOnSurface(ST_Collect(p.g))) AS lon, ST_Y(ST_PointOnSurface(ST_Collect(p.g))) AS lat
+      FROM pontos p CROSS JOIN a
+      GROUP BY p.slug
+    )
+    SELECT 'formoso' AS chave, data::text, turbidez::text, NULL AS visibilidade, false AS fora, NULL::float8 AS lon, NULL::float8 AS lat FROM (
+      SELECT data, turbidez FROM monitoramento.balneario_municipal
+      WHERE tenant_id = ${organizationId}::uuid AND turbidez IS NOT NULL ORDER BY data DESC NULLS LAST LIMIT 1) b
+    UNION ALL
+    SELECT 'prata', data::text, turbidez::text, NULL, COALESCE((SELECT fora FROM fora WHERE slug = 'deque-de-pedras'), false),
+      (SELECT lon FROM fora WHERE slug = 'deque-de-pedras'), (SELECT lat FROM fora WHERE slug = 'deque-de-pedras') FROM (
+      SELECT data, turbidez FROM monitoramento.deque_de_pedras
+      WHERE tenant_id = ${organizationId}::uuid AND turbidez IS NOT NULL ORDER BY data DESC NULLS LAST LIMIT 1) d
+    UNION ALL
+    SELECT 'cure', data::text, NULL, visibilidade, COALESCE((SELECT fora FROM fora WHERE slug = 'ponte-do-cure'), false),
+      (SELECT lon FROM fora WHERE slug = 'ponte-do-cure'), (SELECT lat FROM fora WHERE slug = 'ponte-do-cure') FROM (
+      SELECT data, visibilidade FROM monitoramento.ponte_do_cure
+      WHERE tenant_id = ${organizationId}::uuid ORDER BY data DESC NULLS LAST LIMIT 1) p
+  `)
+  const NOMES: Record<EstacaoTela['chave'], string> = { formoso: 'Rio Formoso', prata: 'Rio da Prata', cure: 'Ponte do Cure' }
+  return r.rows
+    .filter((e) => !e.fora)
+    .map((e) => ({
+      chave: e.chave,
+      nome: NOMES[e.chave],
+      data: e.data,
+      turbidez: e.turbidez == null ? null : Number(e.turbidez),
+      visibilidade: e.visibilidade,
+      ponto: e.lon == null || e.lat == null ? null : [Number(e.lon), Number(e.lat)] as [number, number],
+    }))
+}
+
+/** A região da tela quando o endereço não diz qual: a de Bonito, se a pessoa a vê (é onde a primeira TV fica); senão, a primeira. */
+export async function regiaoPadraoDaTela(tenantId: string, isSuperadmin: boolean): Promise<number | null> {
+  const r = await db.execute<{ id: number }>(sql`
+    SELECT id FROM monitoramento.regioes
+    WHERE ${isSuperadmin ? sql`true` : sql`organization_id = ${tenantId}::uuid`}
+    ORDER BY (nome ILIKE '%bonito%') DESC, id
+    LIMIT 1
+  `)
+  return r.rows[0]?.id ?? null
+}

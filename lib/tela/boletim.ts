@@ -1,0 +1,479 @@
+// O boletim da tela (TV que fica ligada sozinha na sala de quem acompanha a região). Puro, para o teste: recebe o que o servidor
+// juntou e devolve as frases da abertura e a fila de cenas. A TV não tem quem toque nela, então a tela decide tudo: o que vira cena,
+// em que ordem e por quanto tempo. Assunto sem novidade não ocupa a TV: vira só uma linha da abertura.
+import { differenceInCalendarDays, format, parseISO } from "date-fns"
+import { ptBR } from "date-fns/locale"
+import type { Geometry } from "geojson"
+import { quando, turbidez, visibilidade } from "@/components/situacao/estado"
+
+export type Tom = "ok" | "atencao" | "crit" | "neutro"
+export type Bbox = [number, number, number, number]
+
+export interface FocoTela {
+  lat: number
+  lon: number
+  /** AAAA-MM-DD, o dia da passagem do satélite */
+  data: string
+  hora: string | null
+  codImovel: string | null
+}
+
+export interface AlertaTela {
+  id: string
+  ha: number
+  /** AAAA-MM-DD, o dia da detecção */
+  data: string
+  centro: [number, number]
+  geometria: Geometry | null
+}
+
+export interface EstacaoTela {
+  chave: "formoso" | "prata" | "cure"
+  nome: string
+  /** AAAA-MM-DD da última leitura, ou null sem leitura */
+  data: string | null
+  turbidez: number | null
+  visibilidade: string | null
+  /** onde a estação fica [lon, lat], para o mapa; null quando o catálogo não tem o ponto */
+  ponto?: [number, number] | null
+}
+
+/** uma estação de tempo do município (Weather Underground): temperatura agora e chuva medida nas últimas 24 horas */
+export interface EstacaoClima {
+  id: string
+  /** "Na cidade" ou "17 km ao norte da cidade" */
+  nome: string
+  /** "Cidade" ou "17 km N", para o gráfico */
+  curto: string
+  ponto: [number, number]
+  temperatura: number | null
+  tMax24h: number | null
+  tMin24h: number | null
+  chuva24h: number | null
+  /** de onde o vento vem agora, em graus (0 = norte, 90 = leste); null sem leitura */
+  ventoDe: number | null
+  /** a velocidade do vento agora, em km/h */
+  ventoKmh: number | null
+  /** ISO, a última leitura */
+  leituraEm: string
+}
+
+export interface DiaPrevisao {
+  /** AAAA-MM-DD no fuso da região */
+  data: string
+  chuvaMm: number
+  probabilidade: number | null
+  tMax: number | null
+  tMin: number | null
+}
+
+export interface PrevisaoTela {
+  /** chuva somada nas últimas 24 horas, em mm (estimada pelo modelo do tempo) */
+  chuva24h: number | null
+  /** hoje e os próximos dias */
+  dias: DiaPrevisao[]
+}
+
+export interface DadosTela {
+  /** a área que a tela mostra: o município da região (Bonito), não a região inteira */
+  regiao: { id: number; nome: string; uf: string | null; brasaoUrl: string | null; bbox: Bbox; centro: [number, number]; contorno: Geometry | null }
+  focos: FocoTela[]
+  alertas: AlertaTela[]
+  estacoes: EstacaoTela[]
+  /** estações de tempo dentro do município; vazia sem a chave do Weather Underground ou sem estação ligada */
+  clima: EstacaoClima[]
+  previsao: PrevisaoTela | null
+  geradoEm: string
+}
+
+export type Assunto = "chuva" | "previsao" | "focos" | "desmatamento" | "rios"
+
+export const NOME_ASSUNTO: Record<Assunto, string> = { chuva: "Chuva", previsao: "Previsão", focos: "Fogo", desmatamento: "Desmatamento", rios: "Rios" }
+
+export interface Manchete {
+  assunto: Assunto
+  tom: Tom
+  frase: string
+}
+
+export type CenaId = "abertura" | "tempo" | "focos" | "desmatamento" | "rios"
+
+export interface Linha {
+  tom: Tom
+  titulo: string
+  frase: string
+  apoio?: string | null
+}
+
+export interface Cena {
+  id: CenaId
+  titulo: string
+  tom: Tom
+  /** a frase grande da cena */
+  frase: string
+  /** de onde vem o dado, em palavras */
+  fonte: string | null
+  linhas: Linha[]
+  /** o que o mapa enquadra durante a cena (o mapa desenha tudo o que temos o tempo todo; a cena só muda o enquadramento) */
+  enquadrar: Bbox
+  segundos: number
+}
+
+export interface Boletim {
+  manchetes: Manchete[]
+  cenas: Cena[]
+}
+
+const SEGUNDOS_ABERTURA = 20
+const SEGUNDOS_CENA = 15
+/** leitura de estação mais velha que isso não descreve o rio de agora */
+const DIAS_ESTACAO = 30
+
+const PESO: Record<Tom, number> = { crit: 0, atencao: 1, ok: 2, neutro: 3 }
+const mm = (v: number) => `${v.toLocaleString("pt-BR", { maximumFractionDigits: v < 10 ? 1 : 0 })} mm`
+const ha = (v: number) => `${v.toLocaleString("pt-BR", { maximumFractionDigits: v < 10 ? 1 : 0 })} hectares`
+const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`
+const dia = (iso: string) => parseISO(`${iso.slice(0, 10)}T00:00:00`)
+const diasAtras = (iso: string, hoje: Date) => differenceInCalendarDays(hoje, dia(iso))
+
+/** "hoje", "amanhã", "na sexta-feira": o dia da previsão em palavras, sem data para a pessoa contar */
+export function diaDaPrevisao(iso: string, hoje: Date): string {
+  const d = differenceInCalendarDays(dia(iso), hoje)
+  if (d <= 0) return "hoje"
+  if (d === 1) return "amanhã"
+  const semana = format(dia(iso), "EEEE", { locale: ptBR })
+  return semana.startsWith("sábado") || semana.startsWith("domingo") ? `no ${semana}` : `na ${semana}`
+}
+
+// ── Chuva ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export function chuva24h(v: number | null | undefined): { tom: Tom; frase: string } {
+  if (v == null || !Number.isFinite(v)) return { tom: "neutro", frase: "Sem leitura de chuva" }
+  if (v < 0.2) return { tom: "ok", frase: "Não choveu nas últimas 24 horas" }
+  if (v < 5) return { tom: "ok", frase: `Chuva fraca nas últimas 24 horas: ${mm(v)}` }
+  if (v < 25) return { tom: "ok", frase: `Choveu ${mm(v)} nas últimas 24 horas` }
+  if (v < 50) return { tom: "atencao", frase: `Chuva forte nas últimas 24 horas: ${mm(v)}` }
+  return { tom: "crit", frase: `Chuva muito forte nas últimas 24 horas: ${mm(v)}` }
+}
+
+/** um dia "tem chuva" quando o modelo prevê pelo menos 1 mm e acha provável (ou não diz a chance) */
+const temChuva = (d: DiaPrevisao) => d.chuvaMm >= 1 && (d.probabilidade == null || d.probabilidade >= 50)
+
+export function previsao(dias: DiaPrevisao[] | null | undefined, hoje: Date): { tom: Tom; frase: string } {
+  if (!dias || dias.length === 0) return { tom: "neutro", frase: "Sem previsão do tempo" }
+  const proximos = dias.filter((d) => diasAtras(d.data, hoje) <= 0).slice(0, 4)
+  const forte = proximos.find((d) => d.chuvaMm >= 20 && temChuva(d))
+  if (forte) return { tom: "atencao", frase: `Chuva forte prevista ${diaDaPrevisao(forte.data, hoje)}: ${mm(forte.chuvaMm)}` }
+  const primeiro = proximos.find(temChuva)
+  if (primeiro) return { tom: "ok", frase: `Previsão de chuva ${diaDaPrevisao(primeiro.data, hoje)}: ${mm(primeiro.chuvaMm)}` }
+  return { tom: "ok", frase: "Sem previsão de chuva nos próximos dias" }
+}
+
+/** cada dia da previsão numa linha curta: "Amanhã · 12 mm, chance alta · 31° e 22°" */
+export function linhaDoDia(d: DiaPrevisao, hoje: Date): Linha {
+  const nome = diaDaPrevisao(d.data, hoje).replace(/^(na|no) /, "")
+  const titulo = nome.charAt(0).toUpperCase() + nome.slice(1)
+  const chance = d.probabilidade == null ? "" : d.probabilidade >= 70 ? ", chance alta" : d.probabilidade >= 40 ? ", chance média" : ", chance baixa"
+  const frase = d.chuvaMm >= 1 ? `${mm(d.chuvaMm)} de chuva${chance}` : "Sem chuva"
+  const temp = d.tMax != null && d.tMin != null ? `Máxima de ${Math.round(d.tMax)}°, mínima de ${Math.round(d.tMin)}°` : null
+  const tom: Tom = d.chuvaMm >= 20 && temChuva(d) ? "atencao" : "neutro"
+  return { tom, titulo, frase, apoio: temp }
+}
+
+/**
+ * A chuva das últimas 24 horas: a MEDIDA nas estações quando há (o maior registro: a chuva é desigual e o que importa é onde
+ * choveu mais), senão a estimada pelo modelo do tempo.
+ */
+export function chuvaDoDia(d: DadosTela): { valor: number | null; origem: "estacoes" | "modelo" | null; estacoes: number } {
+  const medidas = d.clima.map((e) => e.chuva24h).filter((v): v is number => v != null && Number.isFinite(v))
+  if (medidas.length) return { valor: Math.max(...medidas), origem: "estacoes", estacoes: medidas.length }
+  const modelo = d.previsao?.chuva24h
+  if (modelo != null && Number.isFinite(modelo)) return { valor: modelo, origem: "modelo", estacoes: 0 }
+  return { valor: null, origem: null, estacoes: 0 }
+}
+
+// ── A cor do círculo da estação no mapa ──────────────────────────────────────────────────────────────────────────────
+
+/** abaixo disso o círculo fica no vermelho mais leve; daí para cima esquenta até o vermelho cheio */
+const CALOR_LEVE = 20
+const CALOR_CHEIO = 36
+/** a chuva que já pinta o círculo de azul cheio */
+const CHUVA_CHEIA = 25
+
+const entre0e1 = (v: number) => Math.min(1, Math.max(0, v))
+
+/** 0 (leve) a 1 (cheio): quanto o círculo da estação é vermelho; null sem leitura */
+export function intensidadeCalor(t: number | null): number | null {
+  if (t == null || !Number.isFinite(t)) return null
+  return entre0e1((t - CALOR_LEVE) / (CALOR_CHEIO - CALOR_LEVE))
+}
+
+/**
+ * 0 (seco) a 1 (cheio): quanto o círculo da estação é azul; null sem leitura. Raiz, e não reta: 2 mm já é chuva que se nota, e
+ * 25 mm ou 60 mm são os dois "muita chuva".
+ */
+export function intensidadeChuva(mm: number | null): number | null {
+  if (mm == null || !Number.isFinite(mm)) return null
+  if (mm < 0.2) return 0
+  return entre0e1(Math.sqrt(mm / CHUVA_CHEIA))
+}
+
+/**
+ * As estações na ordem em que se leem no mapa, da esquerda (oeste) para a direita (leste): o painel e o mapa contam na mesma
+ * ordem (correção: "no mapa você lê da esquerda pra direita, na sidebar está invertido"). Quem escolhe QUAIS entram continua
+ * sendo a distância da cidade (a lista chega da mais perto para a mais longe); isto só ordena as escolhidas.
+ */
+export function daEsquerdaParaDireita<T extends { ponto: [number, number] }>(estacoes: T[]): T[] {
+  return [...estacoes].sort((a, b) => a.ponto[0] - b.ponto[0])
+}
+
+/** abaixo disso o vento não tem direção que valha: "Calmo" */
+const VENTO_CALMO_KMH = 2
+const RUMO_DO_VENTO = ["norte", "nordeste", "leste", "sudeste", "sul", "sudoeste", "oeste", "noroeste"]
+
+/**
+ * O vento de uma estação para a tela: a seta aponta para ONDE o vento vai (é o que se vê na fumaça e no fogo), por isso gira
+ * 180° do "de onde vem" que a estação mede; o rumo em palavras é o de onde vem, como se fala ("vento norte"). Null sem leitura.
+ */
+export function vento(de: number | null, kmh: number | null): { giro: number | null; texto: string; rumo: string | null } | null {
+  if (kmh == null || !Number.isFinite(kmh)) return null
+  if (kmh < VENTO_CALMO_KMH) return { giro: null, texto: "Calmo", rumo: null }
+  const texto = `${Math.round(kmh)} km/h`
+  if (de == null || !Number.isFinite(de)) return { giro: null, texto, rumo: null }
+  return { giro: (((de + 180) % 360) + 360) % 360, texto, rumo: `vem do ${RUMO_DO_VENTO[Math.round((((de % 360) + 360) % 360) / 45) % 8]}` }
+}
+
+// ── Focos de calor ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export function contarFocos(focos: FocoTela[], hoje: Date) {
+  const idade = focos.map((f) => diasAtras(f.data, hoje))
+  return {
+    // o satélite passa de madrugada e à tarde, e o dia é o de Greenwich: "desde ontem" é o honesto para "últimas 24 horas"
+    desdeOntem: idade.filter((d) => d <= 1).length,
+    semana: idade.filter((d) => d <= 7).length,
+    mes: idade.filter((d) => d <= 30).length,
+    ultimo: focos.reduce<string | null>((u, f) => (!u || f.data > u ? f.data : u), null),
+  }
+}
+
+export function estadoFocos(focos: FocoTela[], hoje: Date): { tom: Tom; frase: string; apoio: string | null } {
+  const c = contarFocos(focos, hoje)
+  if (c.desdeOntem > 0) return { tom: "crit", frase: `${plural(c.desdeOntem, "foco de calor", "focos de calor")} desde ontem`, apoio: `${plural(c.semana, "foco", "focos")} nos últimos 7 dias` }
+  if (c.semana > 0) return { tom: "atencao", frase: `${plural(c.semana, "foco de calor", "focos de calor")} nos últimos 7 dias`, apoio: c.ultimo ? `Último foco ${quando(c.ultimo, hoje)}` : null }
+  if (c.mes > 0) return { tom: "ok", frase: "Nenhum foco de calor nos últimos 7 dias", apoio: `${plural(c.mes, "foco", "focos")} nos últimos 30 dias` }
+  return { tom: "ok", frase: "Nenhum foco de calor nos últimos 30 dias", apoio: null }
+}
+
+// ── Desmatamento ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export function estadoDesmatamento(alertas: AlertaTela[], hoje: Date): { tom: Tom; frase: string; apoio: string | null; recentes: AlertaTela[] } {
+  const recentes = alertas.filter((a) => diasAtras(a.data, hoje) <= 30)
+  if (recentes.length > 0) {
+    const total = recentes.reduce((s, a) => s + a.ha, 0)
+    return {
+      tom: "atencao",
+      frase: `${plural(recentes.length, "alerta de desmatamento", "alertas de desmatamento")} no último mês`,
+      apoio: `${ha(total)} no total`,
+      recentes,
+    }
+  }
+  const ultimo = alertas.reduce<AlertaTela | null>((u, a) => (!u || a.data > u.data ? a : u), null)
+  if (ultimo) return { tom: "ok", frase: "Nenhum alerta de desmatamento no último mês", apoio: `Último alerta ${quando(ultimo.data, hoje)}, com ${ha(ultimo.ha)}`, recentes }
+  return { tom: "ok", frase: "Nenhum alerta de desmatamento no último ano", apoio: null, recentes }
+}
+
+// ── Rios ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export function estadoEstacao(e: EstacaoTela, hoje: Date): Linha & { recente: boolean } {
+  const recente = e.data != null && diasAtras(e.data, hoje) <= DIAS_ESTACAO
+  const r = e.chave === "cure" ? visibilidade(e.visibilidade) : turbidez(e.turbidez)
+  if (!e.data) return { tom: "neutro", titulo: e.nome, frase: "Sem coletas", apoio: null, recente }
+  if (!recente) return { tom: "neutro", titulo: e.nome, frase: "Sem coleta recente", apoio: `Última coleta ${quando(e.data, hoje)}`, recente }
+  return { tom: r.tom, titulo: e.nome, frase: r.frase, apoio: `Coleta de ${quando(e.data, hoje)}`, recente }
+}
+
+// ── Últimas 24 horas (a abertura) ─────────────────────────────────────────────────────────────────────────────────────
+
+/** o foco "das últimas 24 horas": o satélite passa de madrugada e à tarde e o dia é o de Greenwich, então conta desde ontem */
+export const focoDesdeOntem = (f: FocoTela, hoje: Date) => diasAtras(f.data, hoje) <= 1
+/** o alerta novo: detectado desde ontem */
+export const alertaDesdeOntem = (a: AlertaTela, hoje: Date) => diasAtras(a.data, hoje) <= 1
+/** o alerta do último mês: o mapa o pinta cheio; o mais velho, claro */
+export const alertaDoMes = (a: AlertaTela, hoje: Date) => diasAtras(a.data, hoje) <= 30
+
+export interface Placar {
+  assunto: "chuva" | "focos" | "desmatamento"
+  tom: Tom
+  /** o número, já escrito; null quando não há leitura */
+  valor: string | null
+  unidade: string
+  apoio: string | null
+}
+
+const numero = (v: number) => v.toLocaleString("pt-BR", { maximumFractionDigits: v < 10 ? 1 : 0 })
+const maiuscula = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
+
+/**
+ * O que aconteceu nas últimas 24 horas, para ler de longe: uma frase (o que aconteceu primeiro, do mais grave ao mais calmo; o que
+ * não aconteceu junto numa frase só) e um placar de três números.
+ */
+export function ultimas24h(d: DadosTela, hoje: Date): { frase: string; placar: Placar[] } {
+  const lida = chuvaDoDia(d)
+  const chuva = lida.valor ?? NaN
+  const temChuvaLida = lida.valor != null
+  const ate = lida.estacoes > 1 ? "até " : ""
+  const focos = d.focos.filter((f) => focoDesdeOntem(f, hoje))
+  const alertas = d.alertas.filter((a) => alertaDesdeOntem(a, hoje))
+  const haAlertas = alertas.reduce((s, a) => s + a.ha, 0)
+  const comCar = focos.filter((f) => f.codImovel).length
+
+  const aconteceu: string[] = []
+  const naoAconteceu: string[] = []
+  if (focos.length) aconteceu.push(`${plural(focos.length, "foco de calor", "focos de calor")} desde ontem`)
+  else naoAconteceu.push("nenhum foco de calor")
+  if (alertas.length) aconteceu.push(`${plural(alertas.length, "alerta de desmatamento novo", "alertas de desmatamento novos")}, com ${ha(haAlertas)}`)
+  else naoAconteceu.push("nenhum alerta de desmatamento")
+  if (temChuvaLida) {
+    const c = chuva24h(chuva)
+    aconteceu.push(chuva < 0.2 ? "não choveu" : c.tom === "ok" ? `choveu ${ate}${mm(chuva)}` : `chuva forte: ${ate}${mm(chuva)}`)
+  }
+  const frases = [...aconteceu, ...(naoAconteceu.length ? [naoAconteceu.join(" e ")] : [])]
+
+  return {
+    frase: frases.map((f) => `${maiuscula(f)}.`).join(" "),
+    placar: [
+      {
+        assunto: "chuva",
+        tom: temChuvaLida ? chuva24h(chuva).tom : "neutro",
+        valor: temChuvaLida ? numero(chuva) : null,
+        unidade: "mm",
+        apoio: lida.origem === "estacoes"
+          ? lida.estacoes > 1 ? `O maior registro entre ${lida.estacoes} estações` : "Medida na estação do tempo"
+          : lida.origem === "modelo" ? "Estimativa do modelo do tempo" : null,
+      },
+      { assunto: "focos", tom: focos.length ? "crit" : "ok", valor: String(focos.length), unidade: focos.length === 1 ? "foco" : "focos", apoio: comCar ? `${comCar} em imóvel rural` : null },
+      { assunto: "desmatamento", tom: alertas.length ? "atencao" : "ok", valor: String(alertas.length), unidade: alertas.length === 1 ? "alerta" : "alertas", apoio: alertas.length ? ha(haAlertas) : null },
+    ],
+  }
+}
+
+// ── Enquadramento ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** a caixa dos pontos com folga; um ponto só vira uma caixa pequena em volta dele (o mapa não aproxima até a rua) */
+export function caixaDosPontos(pontos: [number, number][], folga = 0.04): Bbox | null {
+  if (pontos.length === 0) return null
+  const lons = pontos.map((p) => p[0])
+  const lats = pontos.map((p) => p[1])
+  return [Math.min(...lons) - folga, Math.min(...lats) - folga, Math.max(...lons) + folga, Math.max(...lats) + folga]
+}
+
+// ── Boletim ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
+  const regiao = d.regiao.bbox
+  const chuva = chuva24h(chuvaDoDia(d).valor)
+  const prev = previsao(d.previsao?.dias, hoje)
+  const focos = estadoFocos(d.focos, hoje)
+  const desm = estadoDesmatamento(d.alertas, hoje)
+  const estacoes = d.estacoes.map((e) => estadoEstacao(e, hoje))
+  const comColeta = estacoes.filter((e) => e.recente)
+  const rioPior = [...comColeta].sort((a, b) => PESO[a.tom] - PESO[b.tom])[0]
+
+  const manchetes: Manchete[] = [
+    { assunto: "chuva" as const, ...chuva },
+    { assunto: "previsao" as const, ...prev },
+    { assunto: "focos" as const, tom: focos.tom, frase: focos.frase },
+    { assunto: "desmatamento" as const, tom: desm.tom, frase: desm.frase },
+    ...(rioPior ? [{ assunto: "rios" as const, tom: rioPior.tom, frase: `${rioPior.titulo}: ${rioPior.frase.charAt(0).toLowerCase()}${rioPior.frase.slice(1)}` }] : []),
+  ].filter((m) => m.tom !== "neutro")
+
+  const piorTom = (...t: Tom[]) => t.reduce((a, b) => (PESO[b] < PESO[a] ? b : a), "neutro" as Tom)
+
+  const abertura: Cena = {
+    id: "abertura",
+    titulo: `${d.regiao.nome} agora`,
+    tom: piorTom(...manchetes.map((m) => m.tom)),
+    frase: ultimas24h(d, hoje).frase,
+    fonte: null,
+    linhas: manchetes.map((m) => ({ tom: m.tom, titulo: NOME_ASSUNTO[m.assunto], frase: m.frase })),
+    enquadrar: regiao,
+    segundos: SEGUNDOS_ABERTURA,
+  }
+
+  const cenas: Cena[] = []
+
+  if (d.previsao || d.clima.length) {
+    cenas.push({
+      id: "tempo",
+      titulo: "Chuva e previsão",
+      tom: piorTom(chuva.tom, prev.tom),
+      frase: chuva.frase,
+      fonte: d.clima.length ? "Estações do Weather Underground; previsão do Open-Meteo" : "Estimativa do modelo do tempo (Open-Meteo)",
+      linhas: (d.previsao?.dias ?? []).filter((x) => diasAtras(x.data, hoje) <= 0).slice(0, 4).map((x) => linhaDoDia(x, hoje)),
+      enquadrar: regiao,
+        segundos: SEGUNDOS_CENA,
+    })
+  }
+
+  const c = contarFocos(d.focos, hoje)
+  if (c.mes > 0) {
+    const daSemana = d.focos.filter((f) => diasAtras(f.data, hoje) <= 7)
+    const mostrar = daSemana.length ? daSemana : d.focos
+    const comCar = mostrar.filter((f) => f.codImovel).length
+    cenas.push({
+      id: "focos",
+      titulo: "Focos de calor",
+      tom: focos.tom,
+      frase: focos.frase,
+      fonte: "Satélites da NASA (FIRMS)",
+      linhas: [
+        ...(focos.apoio ? [{ tom: "neutro" as Tom, titulo: "Contexto", frase: focos.apoio }] : []),
+        ...(comCar ? [{ tom: "neutro" as Tom, titulo: "Imóveis", frase: `${plural(comCar, "foco caiu", "focos caíram")} dentro de imóvel rural do CAR` }] : []),
+      ],
+      enquadrar: caixaDosPontos(mostrar.map((f) => [f.lon, f.lat])) ?? regiao,
+        segundos: SEGUNDOS_CENA,
+    })
+  }
+
+  if (desm.recentes.length > 0) {
+    const maior = desm.recentes.reduce((m, a) => (a.ha > m.ha ? a : m))
+    cenas.push({
+      id: "desmatamento",
+      titulo: "Desmatamento",
+      tom: desm.tom,
+      frase: desm.frase,
+      fonte: "Alertas do MapBiomas",
+      linhas: [
+        ...(desm.apoio ? [{ tom: "neutro" as Tom, titulo: "Área", frase: desm.apoio }] : []),
+        { tom: "neutro", titulo: "Maior alerta", frase: `${ha(maior.ha)}, detectado ${quando(maior.data, hoje)}` },
+      ],
+      enquadrar: caixaDosPontos(desm.recentes.map((a) => a.centro)) ?? regiao,
+        segundos: SEGUNDOS_CENA,
+    })
+  }
+
+  if (comColeta.length > 0) {
+    cenas.push({
+      id: "rios",
+      titulo: "Rios",
+      tom: rioPior?.tom ?? "neutro",
+      frase: rioPior ? `${rioPior.titulo}: ${rioPior.frase.charAt(0).toLowerCase()}${rioPior.frase.slice(1)}` : "Sem coleta recente",
+      fonte: "Coletas de campo",
+      linhas: estacoes.map(({ recente: _r, ...l }) => l),
+      enquadrar: regiao,
+        segundos: SEGUNDOS_CENA,
+    })
+  }
+
+  // o mais grave primeiro; empate fica na ordem de quem pergunta "como está?": o tempo, o fogo, o desmatamento, os rios
+  const ordenadas = cenas.map((cena, i) => ({ cena, i })).sort((a, b) => PESO[a.cena.tom] - PESO[b.cena.tom] || a.i - b.i).map((x) => x.cena)
+  return { manchetes, cenas: [abertura, ...ordenadas] }
+}
+
+/** até quando o dado da tela vale: passado isso, a tela diz que está desatualizada em vez de mostrar o velho como se fosse de agora */
+export const MINUTOS_VALIDADE = 60
+
+export function desatualizado(geradoEm: string, agora: Date = new Date()): boolean {
+  return agora.getTime() - new Date(geradoEm).getTime() > MINUTOS_VALIDADE * 60_000
+}
+
