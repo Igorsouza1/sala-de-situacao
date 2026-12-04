@@ -150,8 +150,12 @@ const alertasFC = (alertas: AreaMapa[]): FeatureCollection => ({
 
 const margensFC = (margens: MargemMapa[]): FeatureCollection => ({
   type: "FeatureCollection",
-  features: margens.map((a) => ({ type: "Feature", properties: { cod: a.cod }, geometry: a.geometria })),
+  features: [
+    ...margens.map((a) => ({ type: "Feature" as const, properties: { cod: a.cod, tipo: "margem" }, geometry: a.geometria })),
+    ...margens.flatMap((a) => (a.agua ? [{ type: "Feature" as const, properties: { cod: a.cod, tipo: "agua" }, geometry: a.agua }] : [])),
+  ],
 })
+const soDoTipo = (tipo: "margem" | "agua"): maplibregl.FilterSpecification => ["==", ["get", "tipo"], tipo]
 
 const imoveisFC = (imoveis: ImovelMapa[]): FeatureCollection => ({
   type: "FeatureCollection",
@@ -329,6 +333,8 @@ export interface MapaTelaProps {
 export interface MargemMapa {
   cod: string
   geometria: Geometry
+  /** os rios e córregos em volta: os pequenos não estão no fundo do mapa, e sem eles a margem parece cair no meio do pasto */
+  agua?: Geometry | null
 }
 
 export interface RioMapa {
@@ -464,13 +470,23 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       // as margens de rio sem mata (a cena das margens): ocre, embaixo do rio, para o rio azul correr entre as margens que faltam.
       // São faixas de uns 30 m: de longe só a linha grossa as mostra; de perto entram o preenchimento e um fio escuro sobre o satélite
       const trocaMargem = { duration: TROCA_IMOVEIS_MS, delay: 0 }
-      m.addLayer({ id: "margens-fundo", type: "fill", source: "margens", paint: { "fill-color": c.warn, "fill-opacity": 0, "fill-opacity-transition": trocaMargem } })
+      m.addLayer({ id: "margens-fundo", type: "fill", source: "margens", filter: soDoTipo("margem"), paint: { "fill-color": c.warn, "fill-opacity": 0, "fill-opacity-transition": trocaMargem } })
       m.addLayer({
         id: "margens-fio",
         type: "line",
         source: "margens",
+        filter: soDoTipo("margem"),
         layout: { "line-join": "round" },
         paint: { "line-color": c.warn, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 4, 12, 2.5, 14, 1.5], "line-opacity": 0, "line-opacity-transition": trocaMargem },
+      })
+      // os córregos das margens, no azul dos rios e por cima do ocre: a margem sem mata é vista ao lado da água que ela suja
+      m.addLayer({
+        id: "margens-agua",
+        type: "line",
+        source: "margens",
+        filter: soDoTipo("agua"),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": c.aguaClara, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 1.2, 12, 2, 14, 3], "line-opacity": 0, "line-opacity-transition": trocaMargem },
       })
       m.addLayer({ id: "rios", type: "line", source: "fundo", filter: daCamada("rios"), layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.aguaClara, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2.2, 14, 3.5], "line-opacity": 0.9 } })
       m.addLayer({ id: "rio-aceso-fio", type: "line", source: "fundo", filter: soNenhum, layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.card, "line-width": 8, "line-opacity": 0, "line-opacity-transition": trocaRio } })
@@ -599,7 +615,8 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     if (!m || !carregado || !pronto.current) return
     m.setPaintProperty("margens-fundo", "fill-opacity", margensVisiveis ? OPACIDADE_MARGEM : 0)
     m.setPaintProperty("margens-fio", "line-opacity", margensVisiveis ? OPACIDADE_MARGEM : 0)
-    naVez(m, "margens", ["margens-fundo", "margens-fio"], margensVisiveis)
+    m.setPaintProperty("margens-agua", "line-opacity", margensVisiveis ? 0.95 : 0)
+    naVez(m, "margens", ["margens-fundo", "margens-fio", "margens-agua"], margensVisiveis)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [carregado, margensVisiveis])
 

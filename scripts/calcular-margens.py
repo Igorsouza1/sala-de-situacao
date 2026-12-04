@@ -29,6 +29,10 @@ from datetime import date
 import psycopg2
 
 MENOR_PEDACO_HA = 0.3
+# a margem só conta se há um rio ou córrego conhecido ao lado dela (hidrografia_bonito.rios_combinados): o CAR desenha
+# áreas de preservação longe de qualquer curso d'água (nascente mal posta, córrego que não existe no mapa), que na tela
+# apareceriam no meio do pasto. A folga cobre o rio da ANA traçado na escala de 1:100 mil, que corre deslocado
+PERTO_DO_RIO_M = 50
 FAZENDAS_NA_TELA = 5
 SAIDA = os.path.join(os.path.dirname(__file__), "..", "lib", "tela", "dados", "margens.json")
 
@@ -74,6 +78,9 @@ cross join lateral (
   order by t.geom <-> st_transform(st_pointonsurface(p.g), 4674) limit 1
 ) t
 where st_area(p.g) >= %(menor)s * 1e4
+  and exists (
+    select 1 from hidrografia_bonito.rios_combinados r
+    where r.geom && st_transform(st_expand(p.g, %(perto)s), 4674) and st_dwithin(st_transform(r.geom, 31981), p.g, %(perto)s))
 """
 
 SQL_IMOVEIS = """
@@ -110,6 +117,16 @@ from lugar l
 cross join lateral (
   select t.cobacia, t.cocursodag from relevo_geologia.ana_trechos_drenagem_bho6 t order by t.geom <-> l.p limit 1
 ) t
+"""
+
+# os rios e córregos em volta da fazenda, para o mapa da vez dela: a TV só desenha os rios com nome, e a maior parte das margens
+# fica em córrego. Recortados na caixa da vez e simplificados
+SQL_AGUA = """
+with caixa as (select st_makeenvelope(%(x0)s, %(y0)s, %(x1)s, %(y1)s, 4674) g)
+select st_asgeojson(st_multi(st_collectionextract(st_collect(
+         st_simplifypreservetopology(st_intersection(r.geom, c.g), 0.00012)), 2)), 5)
+from hidrografia_bonito.rios_combinados r, caixa c
+where r.geom && c.g
 """
 
 # o contorno das fazendas que entram na tela, simplificado (o mapa acende a fazenda da vez)
@@ -149,7 +166,7 @@ def main():
     cur.execute(SQL_PASSEIOS)
     passeios = [dict(zip(["nome", "rio", "cobacia", "cocursodag"], r)) for r in cur.fetchall()]
 
-    cur.execute(SQL_PEDACOS, {"menor": MENOR_PEDACO_HA})
+    cur.execute(SQL_PEDACOS, {"menor": MENOR_PEDACO_HA, "perto": PERTO_DO_RIO_M})
     pedacos = [dict(zip(["cod", "app_ha", "ha", "geojson", "cobacia", "cocursodag", "declividade"], r)) for r in cur.fetchall()]
 
     cur.execute(SQL_TRAVESSIAS)
@@ -181,6 +198,19 @@ def main():
     contornos = {cod: json.loads(g) for cod, g, _, _ in linhas}
     # um ponto dentro da fazenda, para o número dela no mapa (no meio da caixa ele pode cair fora)
     centros = {cod: [round(x, 5), round(y, 5)] for cod, _, x, y in linhas}
+
+    def agua(f):
+        """os cursos d'água na caixa da vez da fazenda (as margens e as travessias, com uma folga maior que a do enquadramento)"""
+        coords = [c for g in f["pedacos"] for anel in (g["coordinates"] if g["type"] == "Polygon" else [a for pol in g["coordinates"] for a in pol]) for c in anel]
+        coords += [[t["lon"], t["lat"]] for t in travessias_acima if t["cod"] == f["cod"]]
+        x0, y0 = min(c[0] for c in coords), min(c[1] for c in coords)
+        x1, y1 = max(c[0] for c in coords), max(c[1] for c in coords)
+        folga = max(0.012, 0.5 * max(x1 - x0, y1 - y0))
+        cur.execute(SQL_AGUA, {"x0": x0 - folga, "y0": y0 - folga, "x1": x1 + folga, "y1": y1 + folga})
+        g = cur.fetchone()[0]
+        return json.loads(g) if g else None
+
+    aguas = {f["cod"]: agua(f) for f in na_tela}
     con.close()
 
     def saida(f):
@@ -201,6 +231,7 @@ def main():
             "caixa": [round(min(lons), 5), round(min(lats), 5), round(max(lons), 5), round(max(lats), 5)],
             "contorno": contornos.get(f["cod"]),
             "centro": centros.get(f["cod"]),
+            "agua": aguas.get(f["cod"]),
             "travessias": [[round(t["lon"], 5), round(t["lat"], 5)] for t in travessias_acima if t["cod"] == f["cod"]],
             "areas": {"type": "MultiPolygon", "coordinates": [pol for g in f["pedacos"] for pol in ([g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"])]},
         }

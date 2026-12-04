@@ -29,6 +29,8 @@ export interface FazendaDaMargem {
   contorno: Geometry | null
   /** um ponto dentro da fazenda, para o número dela no mapa [lon, lat] */
   centro: [number, number] | null
+  /** os rios e córregos em volta da fazenda: o mapa da TV só desenha os rios com nome, e a margem sem mata fica quase sempre em córrego */
+  agua?: Geometry | null
   /** onde a estrada de terra cruza o rio dentro da fazenda, acima de algum passeio [lon, lat] */
   travessias: [number, number][]
   /** as margens sem mata */

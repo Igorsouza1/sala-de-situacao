@@ -158,7 +158,7 @@ describe("a cena", () => {
 
 describe("o arquivo calculado", () => {
   it("tem o que a tela precisa", () => {
-    const m = margensDeBonito as MargensTela
+    const m = margensDeBonito as unknown as MargensTela
     expect(m.fazendas.length).toBeGreaterThan(0)
     expect(m.semMataAcimaDePasseioHa).toBeGreaterThan(0)
     for (const f of m.fazendas) {
@@ -167,6 +167,8 @@ describe("o arquivo calculado", () => {
       expect(f.areas.type).toBe("MultiPolygon")
       expect(f.caixa[0]).toBeLessThan(f.caixa[2])
       expect(f.caixa[1]).toBeLessThan(f.caixa[3])
+      // toda margem tem o rio ao lado, no mapa
+      expect(f.agua?.type).toBe("MultiLineString")
     }
     // da que mais pesa para a que menos: a primeira tem mais margem sem mata que a última
     expect(m.fazendas[0].semMataHa).toBeGreaterThanOrEqual(m.fazendas[m.fazendas.length - 1].semMataHa)

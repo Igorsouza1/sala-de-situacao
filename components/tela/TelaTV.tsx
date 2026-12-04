@@ -467,7 +467,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dados, minuto])
   const margensMapa = useMemo<MargemMapa[]>(
-    () => (dados?.margens?.fazendas ?? []).map((f) => ({ cod: f.cod, geometria: f.areas })),
+    () => (dados?.margens?.fazendas ?? []).map((f) => ({ cod: f.cod, geometria: f.areas, agua: f.agua })),
     [dados],
   )
   const ordemDosImoveis = (assunto: AssuntoImovel) =>

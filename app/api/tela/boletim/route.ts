@@ -106,7 +106,7 @@ export async function GET(request: Request) {
       nuvens,
       acoes,
       // as margens sem mata são calculadas uma vez, no banco local (scripts/calcular-margens.py), e só para Bonito
-      margens: regiao.nome.trim().toLowerCase() === 'bonito' ? (margensDeBonito as MargensTela) : null,
+      margens: regiao.nome.trim().toLowerCase() === 'bonito' ? (margensDeBonito as unknown as MargensTela) : null,
       geradoEm: new Date().toISOString(),
     }
     return apiSuccess(dados)
