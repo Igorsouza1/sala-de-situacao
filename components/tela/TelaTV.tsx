@@ -18,6 +18,7 @@ import {
   montarBoletim,
   nomeDoImovel,
   type Cena,
+  type CenaId,
   type DadosTela,
   type EstacaoClima,
   type PassoCena,
@@ -150,6 +151,41 @@ function useMedida(): Medida {
   return medida
 }
 
+/**
+ * O modo de teste (`/tela?teste`), para quem desenvolve não esperar o ciclo inteiro a cada mudança (pedido: "ao invés de esperar
+ * tudo carregar toda hora, forçar a parada num ponto que queremos e continuar de onde parou"):
+ * - `?teste&cena=rios&passo=2` abre direto nessa cena e nesse passo (na cena da chuva, o passo é a etapa: 0 por hora, 1 o dia,
+ *   2 as nuvens); `&parar` já abre parado.
+ * - Sem `cena`, volta para onde estava antes de recarregar (fica guardado na aba), parado ou não.
+ * - Teclado: espaço para e continua; → o próximo passo (ou a próxima cena); ← a cena anterior. Continuar refaz só o passo de agora.
+ * - O mapa fica em `window.__mapaTela`, para olhar pelo console.
+ * A TV de verdade abre sem `?teste` e nada disso existe nela (o controle remoto não troca cena).
+ */
+const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios"]
+const GUARDADO_TESTE = "tela-teste"
+
+interface PedidoTeste {
+  cena: CenaId | null
+  passo: number
+  parado: boolean
+}
+
+function lerTeste(): PedidoTeste | null {
+  const busca = new URLSearchParams(window.location.search)
+  if (!busca.has("teste")) return null
+  const cena = busca.get("cena") as CenaId | null
+  if (cena && CENAS.includes(cena)) {
+    return { cena, passo: Math.max(0, Number(busca.get("passo")) || 0), parado: busca.has("parar") }
+  }
+  try {
+    const guardado = JSON.parse(sessionStorage.getItem(GUARDADO_TESTE) ?? "null") as PedidoTeste | null
+    if (guardado?.cena && CENAS.includes(guardado.cena)) return { ...guardado, parado: guardado.parado || busca.has("parar") }
+  } catch {
+    // guardado estragado: começa do começo
+  }
+  return { cena: null, passo: 0, parado: busca.has("parar") }
+}
+
 export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const carga = useBoletim(regiaoId)
   const agora = useAgora()
@@ -162,45 +198,41 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const [indice, setIndice] = useState(0)
   const inicio = useRef(Date.now())
 
+  // o modo de teste: lido do endereço no navegador (o servidor não tem endereço com `?teste`)
+  const [teste, setTeste] = useState(false)
+  const [parado, setParado] = useState(false)
+  const pedido = useRef<PedidoTeste | null>(null)
+  useEffect(() => {
+    const p = lerTeste()
+    if (!p) return
+    setTeste(true)
+    setParado(p.parado)
+    pedido.current = p
+  }, [])
+
   const cenas = boletim?.cenas ?? []
   const atual = cenas[Math.min(indice, Math.max(cenas.length - 1, 0))] ?? null
-
-  // o boletim é refeito a cada minuto; a contagem da cena não recomeça por isso: depende só de qual cena está no ar
-  const segundos = useRef(0)
-  segundos.current = atual?.segundos ?? 0
   const total = cenas.length
   const idAtual = atual?.id ?? null
-  useEffect(() => {
-    if (!idAtual || total === 0) return
-    const t = setTimeout(() => {
-      const proximo = (indice + 1) % total
-      if (proximo === 0 && Date.now() - inicio.current > RECARREGAR_MS) {
-        window.location.reload()
-        return
-      }
-      setIndice(proximo)
-    }, segundos.current * 1000)
-    return () => clearTimeout(t)
-  }, [idAtual, indice, total])
 
-  // a cena que anda por partes (os focos: a visão do mês, depois um imóvel de cada vez). A contagem depende só de qual cena está
-  // no ar, como a das etapas da chuva: o boletim refeito a cada minuto não a recomeça
+  // o passo de começo de uma cena: 0, ou o que o modo de teste pediu (na chuva, a etapa)
+  const comecar = useRef<{ passo: number; etapa: number } | null>(null)
+
+  // a cena que anda por partes (os focos: a visão do mês, depois um imóvel de cada vez). Cada passo conta o tempo dele a partir
+  // de quando começou; o boletim refeito a cada minuto não recomeça a contagem (depende só de qual cena e qual passo estão no ar)
   const passos = atual?.passos ?? null
   const [passo, setPasso] = useState(0)
   const temposDosPassos = passos?.map((p) => p.segundos).join(",") ?? ""
+  const tempos = useMemo(() => (temposDosPassos ? temposDosPassos.split(",").map(Number) : []), [temposDosPassos])
   useEffect(() => {
-    setPasso(0)
-    if (!temposDosPassos.includes(",")) return
-    const tempos = temposDosPassos.split(",").map(Number)
-    const timers: ReturnType<typeof setTimeout>[] = []
-    let ate = 0
-    tempos.slice(0, -1).forEach((t, i) => {
-      ate += t * 1000
-      timers.push(setTimeout(() => setPasso(i + 1), ate))
-    })
-    return () => timers.forEach(clearTimeout)
+    setPasso(comecar.current?.passo ?? 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idAtual, indice])
+  useEffect(() => {
+    if (parado || tempos.length < 2 || passo >= tempos.length - 1) return
+    const t = setTimeout(() => setPasso((p) => p + 1), tempos[passo] * 1000)
+    return () => clearTimeout(t)
+  }, [passo, parado, tempos, idAtual, indice])
   const passoAtual: PassoCena | null = passos ? passos[Math.min(passo, passos.length - 1)] : null
 
   // o mesmo enquadramento não faz o mapa voar de novo
@@ -227,15 +259,83 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   // estações ficam até o fim; sem estação, o modelo do tempo fica com as duas primeiras vezes)
   const [etapa, setEtapa] = useState(0)
   useEffect(() => {
-    setEtapa(0)
-    if (!naChuva) return
-    const a = setTimeout(() => setEtapa(1), ETAPA_MS.hora)
-    const b = setTimeout(() => setEtapa(2), ETAPA_MS.hora + ETAPA_MS.dia)
-    return () => {
-      clearTimeout(a)
-      clearTimeout(b)
-    }
+    setEtapa(naChuva ? comecar.current?.etapa ?? 0 : 0)
+    // o pedido do modo de teste vale uma vez: as próximas cenas começam do começo
+    comecar.current = null
   }, [naChuva, indice])
+  useEffect(() => {
+    if (parado || !naChuva || etapa >= 2) return
+    const t = setTimeout(() => setEtapa((e) => e + 1), etapa === 0 ? ETAPA_MS.hora : ETAPA_MS.dia)
+    return () => clearTimeout(t)
+  }, [etapa, parado, naChuva, indice])
+
+  // a troca de cena: o que falta da cena a partir do passo (ou da etapa) em que ela está, para que parar e continuar no modo de
+  // teste não alongue a cena. A contagem depende só de qual cena e qual parte estão no ar: o boletim refeito a cada minuto não a
+  // recomeça
+  const restante = useRef(0)
+  restante.current = !atual
+    ? 0
+    : tempos.length > 1
+      ? tempos.slice(Math.min(passo, tempos.length - 1)).reduce((a, b) => a + b, 0)
+      : naChuva
+        ? Math.max(1, atual.segundos - (etapa >= 1 ? ETAPA_MS.hora / 1000 : 0) - (etapa >= 2 ? ETAPA_MS.dia / 1000 : 0))
+        : atual.segundos
+  useEffect(() => {
+    if (!idAtual || total === 0 || parado) return
+    const t = setTimeout(() => {
+      const proximo = (indice + 1) % total
+      if (proximo === 0 && !teste && Date.now() - inicio.current > RECARREGAR_MS) {
+        window.location.reload()
+        return
+      }
+      setIndice(proximo)
+    }, restante.current * 1000)
+    return () => clearTimeout(t)
+  }, [idAtual, indice, total, parado, passo, etapa, teste])
+
+  // o modo de teste: quando o boletim chega, vai para a cena pedida (ou a guardada)
+  useEffect(() => {
+    const p = pedido.current
+    if (!p || total === 0) return
+    pedido.current = null
+    const i = p.cena ? cenas.findIndex((c) => c.id === p.cena) : -1
+    if (i < 0) return
+    const n = p.cena === "tempo" ? { passo: 0, etapa: Math.min(p.passo, 2) } : { passo: p.passo, etapa: 0 }
+    if (i === indice) {
+      setPasso(n.passo)
+      setEtapa(n.etapa)
+    } else {
+      comecar.current = n
+      setIndice(i)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [total])
+
+  // o modo de teste guarda onde está, para continuar dali depois de recarregar
+  useEffect(() => {
+    if (!teste || !idAtual || pedido.current) return
+    const guardar: PedidoTeste = { cena: idAtual, passo: naChuva ? etapa : passo, parado }
+    sessionStorage.setItem(GUARDADO_TESTE, JSON.stringify(guardar))
+  }, [teste, idAtual, passo, etapa, parado, naChuva])
+
+  // o modo de teste pelo teclado: espaço para e continua; → o próximo passo ou a próxima cena; ← a cena anterior
+  useEffect(() => {
+    if (!teste || total === 0) return
+    const tecla = (e: KeyboardEvent) => {
+      if (e.key === " ") {
+        e.preventDefault()
+        setParado((v) => !v)
+      } else if (e.key === "ArrowRight") {
+        if (tempos.length > 1 && passo < tempos.length - 1) setPasso(passo + 1)
+        else if (naChuva && etapa < 2) setEtapa(etapa + 1)
+        else setIndice((indice + 1) % total)
+      } else if (e.key === "ArrowLeft") {
+        setIndice((indice - 1 + total) % total)
+      }
+    }
+    window.addEventListener("keydown", tecla)
+    return () => window.removeEventListener("keydown", tecla)
+  }, [teste, total, tempos, passo, naChuva, etapa, indice])
   const temEstacoes = (dados?.clima.length ?? 0) > 0
   const fase: FaseChuva = etapa >= 2 && nuvemDeAgora ? "nuvens" : etapa >= 1 || !temEstacoes ? "dia" : "hora"
   const quadroNuvem = useQuadroDaAnimacao(nuvens.quadros.length, fase === "nuvens")
@@ -316,6 +416,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           rios={dados.linhasDosRios ?? []}
           rioAceso={pontoDaVez?.rio ?? null}
           umNomePorRio={naCenaDosRios}
+          depurar={teste}
           escala={escala}
           focosVisiveis={atual?.id === "focos"}
           alertasVisiveis={atual?.id === "desmatamento"}
@@ -336,6 +437,14 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           />
           {cenas.length > 0 && <Dock cenas={cenas} indice={indice} seguro={seguro} />}
           {legenda.length > 0 && <Legenda itens={legenda} seguro={seguro} />}
+          {teste && atual && (
+            <AvisoDeTeste
+              seguro={seguro}
+              cena={atual.id === "abertura" ? "Agora" : atual.titulo}
+              parte={naChuva ? `etapa ${etapa + 1} de 3` : tempos.length > 1 ? `passo ${passo + 1} de ${tempos.length}` : null}
+              parado={parado}
+            />
+          )}
           <p className="absolute text-[11px] text-muted-foreground" style={{ bottom: seguro.y + 8, right: seguro.direita + 16 }}>Imagem de satélite: Esri</p>
         </div>
       </div>
@@ -432,6 +541,25 @@ function Painel({ seguro, regiao, cena, indice, carga, corpo, hora }: {
         <div className="ml-auto">{hora}</div>
       </footer>
     </section>
+  )
+}
+
+/**
+ * o aviso do modo de teste: diz que é teste, onde está e se está parado, e as teclas. Pequeno, no alto à direita do mapa; o ponto
+ * âmbar quando parado (o estado é dito em cor e em frase)
+ */
+function AvisoDeTeste({ seguro, cena, parte, parado }: { seguro: Medida["seguro"]; cena: string; parte: string | null; parado: boolean }) {
+  return (
+    <div
+      className="absolute flex items-center gap-2 rounded-md bg-card/90 px-2.5 py-1.5 text-[10px] leading-tight text-muted-foreground shadow-control backdrop-blur-sm"
+      style={{ top: MARGEM + seguro.y, right: MARGEM + seguro.direita }}
+    >
+      <span aria-hidden className="h-1.5 w-1.5 flex-none rounded-full transition-colors duration-300" style={{ background: parado ? TOM_COR.atencao : TOM_COR.ok }} />
+      <span>
+        <span className="font-medium text-foreground">Teste · {parado ? "parado" : "andando"}</span> em {cena}
+        {parte ? `, ${parte}` : ""} · espaço para e continua, ← → troca
+      </span>
+    </div>
   )
 }
 

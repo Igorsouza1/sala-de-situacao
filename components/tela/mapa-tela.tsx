@@ -195,17 +195,48 @@ const nomesDosRiosFC = (rios: RioMapa[]): FeatureCollection => ({
 })
 
 /**
- * um nome para cada rio, para a cena dos rios (pedido: "na hora dos rios, 1 nome de rio para cada rio que temos"): dos lugares do
- * nome de cada rio, o do meio do comprimento dele. Escolher o mais perto do meio do município juntava os nomes na cidade, embaixo
- * dos círculos das estações de tempo (o Formoso sumia); pelo meio de cada rio, os nomes se espalham pela rede
+ * um nome para cada rio, para a cena dos rios (pedido: "na hora dos rios, 1 nome de rio para cada rio que temos"), escolhido na
+ * tela de agora, em pixels: cada rio fica com o lugar visível mais perto do meio do comprimento dele que não encoste num nome já
+ * escolhido nem num círculo ou número do mapa (`obstaculos`); os rios com menos lugares visíveis escolhem primeiro. Escolher em
+ * quilômetros não serviu: na visão do município cada pixel vale centenas de metros (na TV, o dobro), e o Formoso caía em cima do
+ * Mimoso, o Formosinho em cima do Sucuri, e o mapa escondia os dois
  */
-const umNomePorRioFC = (rios: RioMapa[]): FeatureCollection => {
-  const porRio = new Map<string, FeatureCollection["features"]>()
+function umNomePorRioFC(
+  rios: RioMapa[],
+  projetar: (c: [number, number]) => { x: number; y: number },
+  area: { x0: number; y0: number; x1: number; y1: number },
+  obstaculos: { x: number; y: number }[],
+  tamanho: number,
+): FeatureCollection {
+  type Lugar = { f: FeatureCollection["features"][number]; i: number; x: number; y: number }
+  const porRio = new Map<string, Lugar[]>()
+  const todos = new Map<string, number>()
   for (const f of nomesDosRiosFC(rios).features) {
     const nome = String(f.properties?.nome)
-    porRio.set(nome, [...(porRio.get(nome) ?? []), f])
+    const i = todos.get(nome) ?? 0
+    todos.set(nome, i + 1)
+    const { x, y } = projetar((f.geometry as GeoJSON.Point).coordinates as [number, number])
+    if (x < area.x0 || x > area.x1 || y < area.y0 || y > area.y1) continue
+    porRio.set(nome, [...(porRio.get(nome) ?? []), { f, i, x, y }])
   }
-  return { type: "FeatureCollection", features: [...porRio.values()].map((lugares) => lugares[Math.floor(lugares.length / 2)]) }
+  // meio comprimento do nome na tela (a letra tem ~0,55 do tamanho de largura)
+  const meioNome = (nome: string) => nome.length * tamanho * 0.28
+  const escolhidos: (Lugar & { meio: number })[] = []
+  for (const [nome, lugares] of [...porRio.entries()].sort((a, b) => a[1].length - b[1].length)) {
+    const meio = meioNome(nome)
+    const meioDoRio = ((todos.get(nome) ?? 1) - 1) / 2
+    // quanto falta para encostar: negativo encosta
+    const folga = (l: Lugar) =>
+      Math.min(
+        Infinity,
+        ...escolhidos.map((e) => Math.hypot(l.x - e.x, l.y - e.y) - (meio + e.meio) * 0.8),
+        ...obstaculos.map((o) => Math.hypot(l.x - o.x, l.y - o.y) - (meio + tamanho * 2)),
+      )
+    const pelaOrdem = lugares.map((l) => ({ l, folga: folga(l) })).sort((a, b) => Math.abs(a.l.i - meioDoRio) - Math.abs(b.l.i - meioDoRio))
+    const livre = pelaOrdem.find((c) => c.folga >= 0) ?? pelaOrdem.reduce((m, c) => (c.folga > m.folga ? c : m))
+    escolhidos.push({ ...livre.l, meio })
+  }
+  return { type: "FeatureCollection", features: escolhidos.map((e) => e.f) }
 }
 
 const riosFC = (rios: RioMapa[]): FeatureCollection => ({
@@ -245,6 +276,8 @@ export interface MapaTelaProps {
   rioAceso?: string | null
   /** a cena dos rios: um nome para cada rio, mesmo de longe, no lugar dos nomes que só aparecem de perto */
   umNomePorRio?: boolean
+  /** o modo de teste da tela: o mapa fica em `window.__mapaTela`, para olhar pelo console */
+  depurar?: boolean
   /** quanto a TV amplia o desenho: o tamanho do nome dos rios acompanha as etiquetas, que são ampliadas pelo mesmo tanto */
   escala?: number
   /** os focos e o desmatamento só aparecem na vez deles (pedido): fora da cena, apagam devagar */
@@ -275,7 +308,7 @@ export interface NuvensMapa {
   visivel: boolean
 }
 
-export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, umNomePorRio = false, escala = 1, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
+export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, umNomePorRio = false, depurar = false, escala = 1, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
@@ -299,7 +332,6 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     fonte("imoveis")?.setData(imoveisFC(d.imoveis))
     fonte("rios")?.setData(riosFC(d.rios))
     fonte("rios-rotulo")?.setData(nomesDosRiosFC(d.rios))
-    fonte("rios-rotulo-um")?.setData(umNomePorRioFC(d.rios))
   }
 
   useEffect(() => {
@@ -408,7 +440,10 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
           "text-font": ["Open Sans Semibold"],
           "text-size": TAMANHO_NOME_RIO,
           "text-letter-spacing": 0.04,
-          "text-padding": 4,
+          // os lugares já foram escolhidos sem encostar (umNomePorRioFC): o mapa não esconde nenhum. A colisão do MapLibre mede o
+          // texto girado por uma caixa maior que ele e escondia o Formoso, o Sucuri e o Chapena
+          "text-allow-overlap": true,
+          "text-ignore-placement": true,
         },
         paint: {
           "text-color": c.card,
@@ -459,6 +494,15 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
   }, [])
 
   useEffect(() => {
+    if (!depurar || !mapa.current) return
+    const janela = window as unknown as { __mapaTela?: maplibregl.Map }
+    janela.__mapaTela = mapa.current
+    return () => {
+      delete janela.__mapaTela
+    }
+  }, [depurar, carregado])
+
+  useEffect(() => {
     if (mapa.current && pronto.current) aplicar(mapa.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focos, alertas, contorno, vizinhos, unidades, imoveis, rios])
@@ -477,6 +521,39 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     m.setPaintProperty("rio-aceso", "line-opacity", aceso ? 1 : 0)
   }, [carregado, rioAceso])
 
+  // a cena dos rios: quando o mapa assenta na visão dela, escolhe um lugar para o nome de cada rio na tela de agora;
+  // só então os nomes entram (devagar). Fora da cena, a escolha é esquecida
+  const [nomesEscolhidos, setNomesEscolhidos] = useState(false)
+  const marcasAgora = useRef(marcas)
+  marcasAgora.current = marcas
+  useEffect(() => {
+    const m = mapa.current
+    if (!m || !carregado || !pronto.current) return
+    if (!umNomePorRio) {
+      setNomesEscolhidos(false)
+      return
+    }
+    const escolher = () => {
+      const { width, height } = m.getContainer().getBoundingClientRect()
+      const area = { x0: folga.left, y0: folga.top, x1: width - folga.right, y1: height - folga.bottom }
+      // os círculos das estações e os números dos pontos de coleta, que ficam por cima dos nomes
+      const obstaculos = marcasAgora.current
+        .filter((x) => x.id.startsWith("clima-") || (x.id.startsWith("rio-") && !x.id.startsWith("rio-nome-")))
+        .map((x) => m.project(x.ponto))
+      const fonte = m.getSource("rios-rotulo-um") as maplibregl.GeoJSONSource | undefined
+      fonte?.setData(umNomePorRioFC(atuais.current.rios, (c) => m.project(c), area, obstaculos, TAMANHO_NOME_RIO * escala))
+      setNomesEscolhidos(true)
+    }
+    // escolhe quando o mapa assenta (parado e desenhado): antes disso a tela ainda não é a da cena e os lugares saíam errados
+    m.once("idle", escolher)
+    m.triggerRepaint()
+    return () => {
+      m.off("idle", escolher)
+    }
+    // a escolha é uma por entrada na cena: os passos seguintes aproximam um rio e os nomes ficam onde estão
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [carregado, umNomePorRio, rios])
+
   // os nomes dos rios. Fora da cena dos rios: aparecem conforme o mapa aproxima (acendem durante o voo) e somem quando ele se
   // afasta; discretos. Na cena dos rios: um nome para cada rio, mesmo de longe, e os de perto apagam (um nome só por rio); o rio da
   // vez fica com o nome um pouco mais forte. A troca entre os dois é cruzada, devagar
@@ -487,8 +564,12 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     m.setLayoutProperty("rios-nome-um", "text-size", TAMANHO_NOME_RIO * escala)
     const forca: maplibregl.ExpressionSpecification | number = rioAceso ? ["case", ["==", ["get", "nome"], rioAceso], 0.95, 0.7] : 0.8
     m.setPaintProperty("rios-nome", "text-opacity", umNomePorRio ? 0 : ["interpolate", ["linear"], ["zoom"], ZOOM_NOME_RIO.de, 0, ZOOM_NOME_RIO.ate, forca])
-    m.setPaintProperty("rios-nome-um", "text-opacity", umNomePorRio ? forca : 0)
-  }, [carregado, rioAceso, umNomePorRio, escala])
+    m.setPaintProperty("rios-nome-um", "text-opacity", umNomePorRio && nomesEscolhidos ? forca : 0)
+    // texto apagado ainda ocupa lugar no mapa (o MapLibre esconde um nome que encosta noutro, mesmo invisível): a camada que não é a
+    // da vez sai de vez, senão os nomes de perto, apagados, escondiam o Formoso na cena dos rios
+    m.setLayoutProperty("rios-nome", "visibility", umNomePorRio ? "none" : "visible")
+    m.setLayoutProperty("rios-nome-um", "visibility", umNomePorRio ? "visible" : "none")
+  }, [carregado, rioAceso, umNomePorRio, nomesEscolhidos, escala])
 
   // os focos e o desmatamento acendem na vez deles e apagam fora dela
   useEffect(() => {
