@@ -4,12 +4,13 @@
 -- função formoso-sync (Edge Function) roda às 7h30 de Bonito (11h30 UTC) e de novo às 8h (12h UTC), para o dia preenchido
 -- com atraso. Ela lê a aba do ano e a do ano anterior e grava por dia: rodar de novo só atualiza, nunca duplica.
 --
--- Pode ser aplicada de novo (refaz os dois agendamentos e chama o retroativo outra vez, sem duplicar nada). Sai o botão "Sincronizar planilha" e a
--- rota do Next que ele chamava (ela dependia de uma variável da Vercel que não existia mais: o Formoso parou em junho).
+-- Sai o botão "Sincronizar planilha" e a rota do Next que ele chamava (ela dependia de uma variável da Vercel que não existia
+-- mais: o Formoso parou em junho).
 --
 -- No fim, uma chamada única traz o que falta desde 2022 (a primeira aba no formato de hoje).
 --
--- Só acrescenta: um agendamento e uma chamada. Não altera nada que já existe.
+-- Só acrescenta: dois agendamentos e uma chamada. Não altera nada que já existe. Pode ser aplicada de novo: refaz os dois
+-- agendamentos e chama o retroativo outra vez, sem duplicar nada.
 --
 -- Pré-requisito (fora desta migration):
 --   supabase functions deploy formoso-sync --no-verify-jwt
