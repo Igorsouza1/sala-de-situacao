@@ -1,5 +1,6 @@
 // Supabase Edge Function: formoso-sync (migration 0022)
-// A planilha do Formoso (Balneário Municipal) no banco, todo dia às 10h de Bonito, sem ninguém clicar. Standalone (Deno); as
+// A planilha do Formoso (Balneário Municipal) no banco, todo dia às 7h30 de Bonito (quando a equipe costuma preencher) e de
+// novo às 8h, para o dia preenchido com atraso, sem ninguém clicar. Standalone (Deno); as
 // contas puras estão em ../_shared/planilha-formoso.ts (testadas no app).
 //
 // Lê a aba do ano e a do ano anterior (a equipe corrige dias passados) e grava por dia: o dia que já existe é atualizado.

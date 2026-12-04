@@ -263,7 +263,7 @@ function DetalheFormoso({ voltar }: { voltar: () => void }) {
 
   return (
     <Moldura tipo="formoso" voltar={voltar} acao={<SeletorAno ano={selectedYear} onChange={setSelectedYear} />}>
-      <p className="text-sm text-muted-foreground">A planilha do balneário é lida sozinha, todo dia às 10h.</p>
+      <p className="text-sm text-muted-foreground">A planilha do balneário é lida sozinha, todo dia às 7h30 e às 8h.</p>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <KpiCard title="Nível da água" icon={Droplet} value={nivel.data?.current ?? null} unit="cm" trend={trend(nivel.data?.deltaPct)} trendSemantic="neutro" trendLabel={pct(nivel.data?.deltaPct, "vs mesmo período ano passado")} colorScheme="info" loading={nivel.estado === "carregando"} />
         <KpiCard title="Pluviometria" icon={CloudRain} value={chuva.data?.mtdAtual ?? null} unit="mm" trend={trend(chuva.data?.deltaPct)} trendSemantic="neutro" trendLabel={pct(chuva.data?.deltaPct, "vs mesmo período ano passado")} colorScheme="info" loading={chuva.estado === "carregando"} />

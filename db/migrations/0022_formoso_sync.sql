@@ -1,7 +1,10 @@
 -- =============================================================
 -- Migration: 0022_formoso_sync
--- A planilha do Formoso (Balneário Municipal) entra no banco sozinha, todo dia às 10h de Bonito (14h UTC): a função
--- formoso-sync (Edge Function) lê a aba do ano e a do ano anterior e grava por dia. Sai o botão "Sincronizar planilha" e a
+-- A planilha do Formoso (Balneário Municipal) entra no banco sozinha, todo dia: a equipe costuma preencher às 7h30, então a
+-- função formoso-sync (Edge Function) roda às 7h30 de Bonito (11h30 UTC) e de novo às 8h (12h UTC), para o dia preenchido
+-- com atraso. Ela lê a aba do ano e a do ano anterior e grava por dia: rodar de novo só atualiza, nunca duplica.
+--
+-- Pode ser aplicada de novo (refaz os dois agendamentos e chama o retroativo outra vez, sem duplicar nada). Sai o botão "Sincronizar planilha" e a
 -- rota do Next que ele chamava (ela dependia de uma variável da Vercel que não existia mais: o Formoso parou em junho).
 --
 -- No fim, uma chamada única traz o que falta desde 2022 (a primeira aba no formato de hoje).
@@ -24,8 +27,10 @@ BEGIN
   IF modelo IS NULL THEN
     RAISE EXCEPTION 'Não achei o agendamento firms-sync-daily (migration 0009) para copiar o endereço das funções e a senha do cron.';
   END IF;
-  PERFORM cron.unschedule(jobid) FROM cron.job WHERE jobname = 'formoso-sync';
-  PERFORM cron.schedule('formoso-sync', '0 14 * * *',
+  PERFORM cron.unschedule(jobid) FROM cron.job WHERE jobname IN ('formoso-sync', 'formoso-sync-8h');
+  PERFORM cron.schedule('formoso-sync', '30 11 * * *',
+    replace(modelo, '/functions/v1/firms-sync', '/functions/v1/formoso-sync'));
+  PERFORM cron.schedule('formoso-sync-8h', '0 12 * * *',
     replace(modelo, '/functions/v1/firms-sync', '/functions/v1/formoso-sync'));
 END $$;
 
@@ -44,4 +49,4 @@ SELECT net.http_post(
 -- =============================================================
 -- ROLLBACK
 -- =============================================================
--- SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname = 'formoso-sync';
+-- SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname IN ('formoso-sync', 'formoso-sync-8h');
