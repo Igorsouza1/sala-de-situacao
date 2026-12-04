@@ -30,6 +30,7 @@ import { comandoDaTecla } from "@/lib/tela/controle"
 import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia, type ClasseChuva } from "@/lib/tela/nuvens"
 import { pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
 import { MapaTela, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type Marca, type NuvensMapa } from "./mapa-tela"
+import { GraficoNoMapa, LARGURA_GRAFICO, graficoDoRio } from "./grafico-do-rio"
 import { CorpoDaCena, ETAPA_MS, ICONE_CENA, type FaseChuva, type SateliteDaCena } from "./cenas"
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
 import { NUVEM_VELHA_MS, nuvensDoBoletim, useQuadroDaAnimacao, type Nuvens } from "./use-nuvens"
@@ -291,13 +292,6 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const chaveEnquadrar = enquadrarDaVez?.join(",") ?? ""
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const enquadrar = useMemo(() => enquadrarDaVez, [chaveEnquadrar])
-  const folga = {
-    top: (seguro.y + MARGEM + 24) * escala,
-    right: (seguro.direita + MARGEM + 24) * escala,
-    bottom: (seguro.y + MARGEM * 2 + ALTURA_DOCK + 16) * escala,
-    // com a foto da ação no mapa, o espaço dela fica de fora: o ponto cai à direita da foto, não embaixo dela
-    left: (seguro.esquerda + LARGURA_VISTA + MARGEM + 24 + (comFoto ? FOTO_LADO + FOTO_RESPIRO : 0)) * escala,
-  }
 
   const velho = dados ? desatualizado(dados.geradoEm, agora) : false
 
@@ -481,6 +475,15 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   )
   const ordemDosRios = (cenas.find((c) => c.id === "rios")?.passos ?? []).flatMap((p) => (p.imovel ? [p.imovel] : []))
   const pontoDaVez = naCenaDosRios ? pontosRio.find((p) => p.id === passoAtual?.imovel) ?? null : null
+  // o rio da vez com série (o Miranda, o Formoso) tem o gráfico do mês no mapa, ao lado dele
+  const comGrafico = graficoDoRio(pontoDaVez, hoje) != null
+  const folga = {
+    top: (seguro.y + MARGEM + 24) * escala,
+    right: (seguro.direita + MARGEM + 24) * escala,
+    bottom: (seguro.y + MARGEM * 2 + ALTURA_DOCK + 16) * escala,
+    // com a foto da ação ou o gráfico do rio no mapa, o espaço deles fica de fora: o ponto cai à direita, não embaixo
+    left: (seguro.esquerda + LARGURA_VISTA + MARGEM + 24 + (comFoto ? FOTO_LADO + FOTO_RESPIRO : comGrafico ? LARGURA_GRAFICO + FOTO_RESPIRO : 0)) * escala,
+  }
   const marcas = dados
     ? marcasDoMapa(dados, hoje, escala, modoClima, voltas, imoveisDe, passoAtual?.imovel ?? null, {
         pontos: ordemDosRios.flatMap((id) => pontosRio.filter((p) => p.id === id)), naCena: naCenaDosRios, daVez: pontoDaVez?.id ?? null,
@@ -545,6 +548,15 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
             <FotoDaAcao
               acao={acaoDaVez}
               todas={acoesDaCena(acoesDaVolta, prioridadeDaCena)}
+              hoje={hoje}
+              esquerda={seguro.esquerda + LARGURA_VISTA + MARGEM + 8}
+              cima={seguro.y + MARGEM + 24}
+              baixo={seguro.y + MARGEM * 2 + ALTURA_DOCK + 16}
+            />
+          )}
+          {naCenaDosRios && (
+            <GraficoNoMapa
+              p={pontoDaVez}
               hoje={hoje}
               esquerda={seguro.esquerda + LARGURA_VISTA + MARGEM + 8}
               cima={seguro.y + MARGEM + 24}

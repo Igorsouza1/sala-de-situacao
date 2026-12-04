@@ -279,10 +279,10 @@ export function serieDoFormoso(f: FormosoTela, hoje: Date, campo: "transparencia
   return diasDoGrafico(hoje).map((dia) => ({ dia, valor: porDia.get(dia) ?? null }))
 }
 
-/** os dias em que o balneário esteve fechado, dentro do gráfico (para a faixa vermelha atrás das linhas) */
-export function diasFechados(f: FormosoTela, hoje: Date): { de: string; ate: string }[] {
+/** os dias em que o balneário esteve fechado, dentro do gráfico (para a faixa vermelha atrás das linhas), com a palavra da equipe */
+export function diasFechados(f: FormosoTela, hoje: Date): { de: string; ate: string; como: string }[] {
   const primeiro = diasDoGrafico(hoje)[0]
-  return fechamentos(f.dias).filter((x) => x.ate >= primeiro).map(({ de, ate }) => ({ de: de < primeiro ? primeiro : de, ate }))
+  return fechamentos(f.dias).filter((x) => x.ate >= primeiro).map(({ de, ate, como }) => ({ de: de < primeiro ? primeiro : de, ate, como }))
 }
 
 /** a faixa do normal do Miranda num dia (a régua do mês dele), em cm */

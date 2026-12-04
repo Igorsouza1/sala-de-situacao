@@ -58,9 +58,9 @@ describe("o balneário", () => {
   })
 
   it("os dias fechados no gráfico, com o começo cortado no primeiro dia dele", () => {
-    expect(diasFechados(NOVEMBRO, HOJE)).toEqual([{ de: "2026-11-19", ate: "2026-12-01" }])
+    expect(diasFechados(NOVEMBRO, HOJE)).toEqual([{ de: "2026-11-19", ate: "2026-12-01", como: "interditado" }])
     const antigo = formoso([dia("2026-10-20", { observacao: "Interditado" }), dia("2026-11-06", { observacao: "Interditado" })])
-    expect(diasFechados(antigo, HOJE)).toEqual([{ de: "2026-11-06", ate: "2026-11-06" }])
+    expect(diasFechados(antigo, HOJE)).toEqual([{ de: "2026-11-06", ate: "2026-11-06", como: "interditado" }])
   })
 })
 

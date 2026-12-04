@@ -786,7 +786,7 @@ function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; 
               duracaoMs={(cena.passos?.[indice + 1]?.segundos ?? 0) * 1000}
               frase={p.estado.frase}
               apoio={p.estado.apoio}
-              detalhe={<PainelDoRio p={p} hoje={hoje} />}
+              detalhe={<PainelDoRio p={p} />}
               // na visão, cada rio diz como está numa linha (e o balneário, quando fechou ou reabriu)
               fechado={
                 passo === 0 ? (
