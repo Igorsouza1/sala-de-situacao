@@ -12,7 +12,6 @@ import {
   alertasPorImovel,
   focosPorImovel,
   desatualizado,
-  estadoEstacao,
   intensidadeCalor,
   intensidadeChuva,
   intensidadeChuvaHora,
@@ -292,7 +291,6 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     ? itensDaLegenda(
         dados.regiao.unidades.length > 0, (dados.linhasDosRios ?? []).length > 0,
         atual?.id === "focos" && focosMapa.length > 0, atual?.id === "desmatamento" && alertasMapa.length > 0,
-        marcas.some((m) => m.id.startsWith("estacao-")),
         modoClima === "temperatura" && marcas.some((m) => m.id.startsWith("clima-")),
         imoveisDe && imoveisMapa.some((i) => i[imoveisDe]) ? imoveisDe : null,
       )
@@ -631,8 +629,9 @@ function NomeDoImovel({ numero, nome, visivel, escala }: { numero: number; nome:
 }
 
 /**
- * as etiquetas do mapa: cada estação de tempo com a temperatura e a chuva medida, cada ponto de coleta com o estado do rio; sem
- * estação de tempo, a chuva estimada no meio do município; o número dos imóveis que as cenas dos focos e do desmatamento aproximam
+ * as etiquetas do mapa: cada estação de tempo com a temperatura e a chuva medida; sem estação de tempo, a chuva estimada no meio do
+ * município; o número dos imóveis que as cenas dos focos e do desmatamento aproximam; os pontos dos rios só na cena deles (pedido:
+ * "tira esse 'Rio Formoso · água um pouco turva' do mapa aparecendo toda hora": o estado do rio tem a cena dele)
  */
 function marcasDoMapa(
   dados: DadosTela, hoje: Date, escala: number, modo: ModoClima,
@@ -711,26 +710,6 @@ function marcasDoMapa(
       ),
     })
   }
-  for (const e of dados.estacoes) {
-    // na cena dos rios os pontos já estão numerados; fora dela, só a coleta de agora ganha etiqueta
-    if (!e.ponto || rios.naCena) continue
-    const estado = estadoEstacao(e, hoje)
-    if (!estado.recente) continue
-    marcas.push({
-      id: `estacao-${e.chave}`,
-      ponto: e.ponto,
-      ancora: "left",
-      // o ponto azul da etiqueta fica em cima do lugar da estação: 4 px de folga + 6 px do raio
-      deslocar: [-10 * escala, 0],
-      conteudo: (
-        <div style={{ zoom: escala }} className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-card py-1 pl-1 pr-2.5 shadow-control">
-          <span aria-hidden className="h-3 w-3 flex-none rounded-full" style={{ background: "var(--color-water)" }} />
-          <span className="text-xs font-medium">{e.nome}</span>
-          <span className="text-xs text-muted-foreground">· {estado.frase}</span>
-        </div>
-      ),
-    })
-  }
   return marcas
 }
 
@@ -739,7 +718,7 @@ function marcasDoMapa(
  * (o tracejado fala sozinho), as três classes de unidade de conservação viram uma, e foco e desmatamento são um item cada, dos
  * últimos 30 dias
  */
-type ItemLegenda = "limite" | "unidades" | "rios" | "foco" | "imovel-focos" | "alerta" | "imovel-desmatamento" | "clima" | "estacao"
+type ItemLegenda = "limite" | "unidades" | "rios" | "foco" | "imovel-focos" | "alerta" | "imovel-desmatamento" | "clima"
 
 const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   limite: "Limite do município",
@@ -750,7 +729,6 @@ const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   alerta: "Desmatamento, últimos 30 dias",
   "imovel-desmatamento": "Imóvel rural com desmatamento",
   clima: "Temperatura: mais quente, mais vermelho",
-  estacao: "Ponto de coleta no rio",
 }
 
 function itensDaLegenda(
@@ -758,7 +736,6 @@ function itensDaLegenda(
   rios: boolean,
   focos: boolean,
   alertas: boolean,
-  estacoes: boolean,
   /** os círculos de temperatura (na cena da chuva eles mostram a chuva, e a amostra está no painel) */
   clima: boolean,
   /** os imóveis do assunto da cena (só nas cenas dos focos e do desmatamento) */
@@ -772,7 +749,6 @@ function itensDaLegenda(
   if (alertas) itens.push("alerta")
   if (imoveis === "desmatamento") itens.push("imovel-desmatamento")
   if (clima) itens.push("clima")
-  if (estacoes) itens.push("estacao")
   return itens
 }
 
@@ -806,8 +782,6 @@ function Amostra({ item }: { item: ItemLegenda }) {
     // do leve ao cheio, como os círculos no mapa
     case "clima":
       return <span className="h-3.5 w-3.5 rounded-full ring-1 ring-foreground/20" style={{ background: `linear-gradient(135deg, color-mix(in srgb, var(--color-crit) ${MISTURA_LEVE}%, var(--color-card)), var(--color-crit))` }} />
-    case "estacao":
-      return <span className="h-3 w-3 rounded-full" style={{ background: "var(--color-water)" }} />
   }
 }
 
