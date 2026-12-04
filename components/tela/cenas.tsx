@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import type { LucideIcon } from "lucide-react"
-import { ArrowUp, CloudRain, Flame, LayoutGrid, Thermometer, TreePine, Waves } from "lucide-react"
+import { ArrowUp, CloudRain, Flame, LayoutGrid, TreePine, Waves } from "lucide-react"
 import { differenceInCalendarDays, parseISO, format } from "date-fns"
 import { TOM_COR, TOM_PALAVRA, quando } from "@/components/situacao/estado"
 import {
@@ -42,10 +42,11 @@ import { DIAS_NIVEL, metros, nivelDosDias, pontosDosRios, reguaDoMes, type Ponto
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
 import { PASSO_NUVENS_MS } from "./use-nuvens"
 
-// As cenas da tela no desenho do Prisma: o painel da receita 19.2 (cabeçalho de uma linha, base cinza, um cartão branco com título
-// por assunto, a fonte embaixo), como o painel Situação do mapa (13.10). Números em mono (5); gráficos de barra como os do Fogo
-// Mensal, com o valor escrito em cima de cada barra e o destaque em cor cheia. Tudo é desenhado no tamanho do produto; a TV amplia
-// a tela inteira (TelaTV).
+// As cenas da tela como um boletim de TV, não como um painel de controle (pedido: "a sidebar está com cara de IA, pesada, confusa,
+// cheia"): a barra é uma superfície só, sem cartões; cada assunto é um bloco separado do próximo por espaço e um fio, com o título
+// pequeno e o traço da cor do assunto. A letra faz a hierarquia: o número grande, a frase embaixo, o apoio pequeno. Sem pastilha de
+// ícone, sem caixa dentro de caixa, sem número em mono. Exceção à 6.2 (base cinza + cartão branco) só na TV: ninguém toca nela, e
+// de longe o cartão vira moldura. Tudo é desenhado no tamanho do produto; a TV amplia a tela inteira (TelaTV).
 
 export const ICONE_CENA: Record<CenaId, LucideIcon> = {
   abertura: LayoutGrid,
@@ -59,31 +60,8 @@ const grau = (v: number) => `${Math.round(v)}°`
 const num = (v: number, casas = 1) => v.toLocaleString("pt-BR", { maximumFractionDigits: v < 10 ? casas : 0 })
 const dia = (iso: string) => parseISO(`${iso.slice(0, 10)}T00:00:00`)
 
-/**
- * a cor de cada assunto, a mesma do mapa: chuva e rio em azul (água), fogo e calor em vermelho, desmatamento em âmbar. Entra no
- * ícone, numa pastilha clara, para o painel não ser todo cinza; o estado (bom, atenção, crítico) continua no ponto ao lado.
- */
-const COR_DO_ICONE = new Map<LucideIcon, string>([
-  [CloudRain, "var(--color-water)"],
-  [Waves, "var(--color-water)"],
-  [Flame, "var(--color-crit)"],
-  [Thermometer, "var(--color-crit)"],
-  [TreePine, "var(--color-warn)"],
-])
-
-/** o ícone do assunto na cor dele, sobre a mesma cor bem clara */
-function IconeAssunto({ icone: Icone, grande = false }: { icone: LucideIcon; grande?: boolean }) {
-  const cor = COR_DO_ICONE.get(Icone) ?? "var(--color-muted-foreground)"
-  return (
-    <span
-      aria-hidden
-      className={`flex flex-none items-center justify-center rounded-md ${grande ? "h-8 w-8" : "h-6 w-6"}`}
-      style={{ background: `color-mix(in srgb, ${cor} 14%, var(--color-card))`, color: cor }}
-    >
-      <Icone className={grande ? "h-[18px] w-[18px]" : "h-3.5 w-3.5"} />
-    </span>
-  )
-}
+/** a cor de cada assunto, a mesma do mapa: chuva e rio em azul (água), fogo e calor em vermelho, desmatamento em âmbar */
+const COR = { agua: "var(--color-water)", fogo: "var(--color-crit)", mata: "var(--color-warn)" } as const
 
 // ── Peças ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -97,24 +75,28 @@ export function Estado({ tom }: { tom: Tom }) {
   )
 }
 
-function Cartao({ titulo, icone: Icone, tom, children, ordem, compacto = false }: { titulo: string; icone: LucideIcon; tom?: Tom; children: React.ReactNode; ordem: number; compacto?: boolean }) {
+/**
+ * um assunto da cena: o título pequeno com o traço da cor do assunto (a mesma do mapa), o estado à direita só quando há o que
+ * avisar, e o conteúdo embaixo. Sem caixa: o fio em cima diz onde ele começa, o espaço diz onde termina. `cheio` estica o bloco
+ * até o fim da barra (a abertura ocupa a altura toda, sem um buraco embaixo).
+ */
+function Bloco({ titulo, cor, tom, children, ordem, cheio = false }: { titulo: string; cor?: string; tom?: Tom; children: React.ReactNode; ordem: number; cheio?: boolean }) {
   const reduzir = useReducedMotion()
   return (
-    <motion.div
+    <motion.section
       initial={reduzir ? { opacity: 0 } : { opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.32, delay: reduzir ? 0 : 0.12 + ordem * 0.08, ease: [0.2, 0.8, 0.2, 1] }}
-      className="rounded-lg border border-border bg-card p-4"
+      className={`border-t border-border py-5 first:border-t-0 first:pt-1 ${cheio ? "flex min-h-0 flex-1 flex-col" : ""}`}
     >
-      <div className="flex items-center gap-2">
-        <IconeAssunto icone={Icone} />
-        <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">{titulo}</h3>
-        {/* na TV o selo só aparece quando há o que avisar: "Tudo certo" em todo cartão calmo não dizia nada */}
+      <div className="flex h-5 items-center gap-2">
+        {cor && <span aria-hidden className="h-[3px] w-3 flex-none rounded-full" style={{ background: cor }} />}
+        <h3 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-muted-foreground">{titulo}</h3>
+        {/* na TV o estado só aparece quando há o que avisar: "Tudo certo" em todo bloco calmo não dizia nada */}
         {tom && tom !== "ok" && <Estado tom={tom} />}
       </div>
-      {/* 12 px entre o título e o conteúdo (6.3); na abertura, que lista todos os assuntos, 8 */}
-      <div className={compacto ? "mt-2" : "mt-3"}>{children}</div>
-    </motion.div>
+      <div className={cheio ? "mt-1 flex min-h-0 flex-1 flex-col" : "mt-3"}>{children}</div>
+    </motion.section>
   )
 }
 
@@ -137,7 +119,7 @@ function Barras({ itens, cor, altura = 72 }: { itens: { rotulo?: string; valor: 
     <div className="flex items-end gap-2">
       {itens.map((i, k) => (
         <div key={`${i.rotulo}-${k}`} className="flex min-w-0 flex-1 flex-col items-center">
-          <span className={`font-mono text-xs tabular-nums ${i.destaque ? "font-medium text-foreground" : "text-muted-foreground"}`}>{i.texto}</span>
+          <span className={`text-xs tabular-nums ${i.destaque ? "font-medium text-foreground" : "text-muted-foreground"}`}>{i.texto}</span>
           <div className="mt-1 flex w-full items-end" style={{ height: altura }}>
             <motion.div
               className="w-full origin-bottom rounded-t-[3px]"
@@ -168,66 +150,54 @@ function SerieDias({ valores, cor, fina = false }: { valores: number[]; cor: str
 
 // ── Cenas ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const ICONE_PLACAR: Record<Placar["assunto"], LucideIcon> = { chuva: CloudRain, focos: Flame, desmatamento: TreePine }
+const COR_PLACAR: Record<Placar["assunto"], string> = { chuva: COR.agua, focos: COR.fogo, desmatamento: COR.mata }
 const NOME_PLACAR: Record<Placar["assunto"], string> = { chuva: "Chuva", focos: "Focos de calor", desmatamento: "Desmatamento" }
 
 /**
- * A abertura responde "o que aconteceu nas últimas 24 horas?", para ler de longe: a frase primeiro (o que aconteceu, do mais grave
- * ao mais calmo), depois o placar com três números grandes, e só então o que vem pela frente. Três pesos diferentes, não quatro
- * cartões iguais. O zero fica em cinza: o número que aparece é o que pede atenção.
+ * A abertura responde "o que aconteceu nas últimas 24 horas?", para ler de longe: o placar com três números grandes, que ocupa a
+ * altura que sobra (é o que se lê primeiro), depois a temperatura e o que vem pela frente. O zero fica em cinza: o número que
+ * aparece é o que pede atenção. O traço de cada linha é a cor do assunto no mapa.
  */
 function CenaAbertura({ dados, hoje }: { dados: DadosTela; hoje: Date }) {
-  const reduzir = useReducedMotion()
   const r = ultimas24h(dados, hoje)
   const prev = dados.previsao ? vaiChover(dados.previsao.horas, dados.previsao.dias, hoje) : null
-  const entrar = (ordem: number) => ({
-    initial: reduzir ? { opacity: 0 } : { opacity: 0, y: 8 },
-    animate: { opacity: 1, y: 0 },
-    transition: { duration: 0.32, delay: reduzir ? 0 : 0.12 + ordem * 0.08, ease: [0.2, 0.8, 0.2, 1] as const },
-  })
   return (
     <>
-      {/* sem frase em cima: o placar já diz o que aconteceu (correção: "últimas 24 precisa mesmo de um texto?"); o período é o título */}
-      <motion.div {...entrar(0)} className="rounded-lg border border-border bg-card">
-        <p className="px-4 pt-3 text-sm font-medium text-muted-foreground">Últimas 24 horas</p>
-        <ul className="divide-y divide-border">
-        {r.placar.map((p) => {
-          const Icone = ICONE_PLACAR[p.assunto]
-          const chama = p.tom === "crit" || p.tom === "atencao"
-          const zero = p.valor === "0"
-          return (
-            <li key={p.assunto} className="flex min-h-14 items-center gap-3 px-4 py-2.5">
-              <IconeAssunto icone={Icone} grande />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium">{NOME_PLACAR[p.assunto]}</p>
-                {p.apoio && <p className="mt-0.5 truncate text-xs text-muted-foreground">{p.apoio}</p>}
-              </div>
-              {/* o ponto do estado tem lugar fixo, mesmo quando não aparece, e o número fica numa coluna de largura fixa, centrado,
-                  com a unidade pequena embaixo: os três números ficam no mesmo eixo, qualquer que seja a unidade (correção: "um
-                  está mais pra esquerda, outro pra direita") */}
-              <span aria-hidden className="h-2.5 w-2.5 flex-none rounded-full" style={{ background: chama ? TOM_COR[p.tom] : "transparent" }} />
-              <p className="flex w-16 flex-none flex-col items-center">
+      <Bloco titulo="Últimas 24 horas" ordem={0} cheio>
+        <ul className="flex flex-1 flex-col divide-y divide-border">
+          {r.placar.map((p) => {
+            const chama = p.tom === "crit" || p.tom === "atencao"
+            const zero = p.valor === "0"
+            return (
+              <li key={p.assunto} className="flex min-h-16 flex-1 items-center gap-3 py-2">
+                <span aria-hidden className="h-9 w-[3px] flex-none rounded-full" style={{ background: COR_PLACAR[p.assunto] }} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[15px] font-medium">{NOME_PLACAR[p.assunto]}</p>
+                  {p.apoio && <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{p.apoio}</p>}
+                </div>
+                {/* o ponto do estado tem lugar fixo, mesmo quando não aparece; o número fica alinhado à direita numa coluna de largura
+                    fixa e a unidade noutra, ao lado: os três números ficam no mesmo eixo, qualquer que seja a unidade */}
+                <span aria-hidden className="h-2 w-2 flex-none rounded-full" style={{ background: chama ? TOM_COR[p.tom] : "transparent" }} />
                 {p.valor == null ? (
-                  <span className="whitespace-nowrap text-[10px] text-muted-foreground">Sem leitura</span>
+                  <span className="w-28 flex-none text-right text-xs text-muted-foreground">Sem leitura</span>
                 ) : (
-                  <>
-                    <span className={`font-mono text-3xl font-medium tabular-nums leading-none tracking-tight ${zero ? "text-muted-foreground" : "text-foreground"}`}>{p.valor}</span>
-                    <span className="mt-0.5 text-[10px] leading-none text-muted-foreground">{p.unidade}</span>
-                  </>
+                  <p className="flex flex-none items-baseline">
+                    <span className={`w-16 text-right text-4xl font-semibold tabular-nums leading-none tracking-tight ${zero ? "text-muted-foreground/70" : "text-foreground"}`}>{p.valor}</span>
+                    <span className="w-12 pl-1.5 text-xs text-muted-foreground">{p.unidade}</span>
+                  </p>
                 )}
-              </p>
-            </li>
-          )
-        })}
+              </li>
+            )
+          })}
         </ul>
-      </motion.div>
+      </Bloco>
 
       <Temperaturas dados={dados} />
 
       {prev && prev.tom !== "neutro" && (
-        <Cartao titulo="A seguir" icone={CloudRain} tom={prev.tom} ordem={2} compacto>
+        <Bloco titulo="A seguir" cor={COR.agua} tom={prev.tom} ordem={2}>
           <Frase frase={prev.frase} />
-        </Cartao>
+        </Bloco>
       )}
     </>
   )
@@ -242,34 +212,42 @@ function Temperaturas({ dados }: { dados: DadosTela }) {
   const minimas = dados.clima.map((e) => e.tMin24h).filter((v): v is number => v != null)
   // a leitura é de hora em hora e espaçada para caber na cota do Weather Underground: o título diz de quando ela é, não "agora"
   const ultima = lidas.reduce((m, e) => (e.leituraEm > m ? e.leituraEm : m), lidas[0].leituraEm)
+  // vento calmo em todas: diz uma vez, na linha de baixo, em vez de "Calmo" embaixo de cada número
+  const ventos = lidas.map((e) => vento(e.ventoDe, e.ventoKmh))
+  const tudoCalmo = ventos.some((v) => v != null) && ventos.every((v) => v == null || v.texto === "Calmo")
+  const faixa = maximas.length > 0 && minimas.length > 0
   return (
-    <Cartao titulo={`Temperatura às ${format(new Date(ultima), "H")}h`} icone={Thermometer} ordem={1} compacto>
+    <Bloco titulo={`Temperatura às ${format(new Date(ultima), "H")}h`} cor={COR.fogo} ordem={1}>
       <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${lidas.length}, minmax(0, 1fr))` }}>
         {lidas.map((e) => (
-          // como o placar (correção: "o mesmo para a temperatura agora"): número grande e centrado na coluna, o vento pequeno embaixo.
-          // Sem nome (C41): o número se liga ao círculo da estação no mapa pelo valor, pela cor e pela ordem (oeste para leste)
+          // número grande e centrado na coluna, o vento pequeno embaixo. Sem nome (C41): o número se liga ao círculo da estação no
+          // mapa pelo valor, pela cor e pela ordem (oeste para leste)
           <div key={e.id} className="flex min-w-0 flex-col items-center text-center">
-            {/* a amostra fica junto do número que ela pinta (C40), por fora dele: o número fica no centro da coluna; é a cor do
-                círculo desta estação no mapa, mais quente, mais vermelho */}
+            {/* a amostra fica junto do número que ela pinta (C40), por fora dele: é a cor do círculo desta estação no mapa */}
             <p className="relative">
               <span
                 aria-hidden
                 className="absolute right-full top-1/2 mr-1.5 h-2.5 w-2.5 -translate-y-1/2 rounded-full ring-1 ring-foreground/10"
                 style={{ background: corDoClima(intensidadeCalor(e.temperatura), "var(--color-crit)").fundo }}
               />
-              <span className="font-mono text-3xl font-medium tabular-nums leading-none tracking-tight">{grau(e.temperatura as number)}</span>
+              <span className="text-[32px] font-semibold tabular-nums leading-none tracking-tight">{grau(e.temperatura as number)}</span>
             </p>
-            <Vento de={e.ventoDe} kmh={e.ventoKmh} />
+            {!tudoCalmo && <Vento de={e.ventoDe} kmh={e.ventoKmh} />}
           </div>
         ))}
       </div>
-      {maximas.length > 0 && minimas.length > 0 && (
+      {(faixa || tudoCalmo) && (
         <p className="mt-3 text-xs text-muted-foreground">
-          Nas últimas 24 horas, mínima de <span className="font-mono tabular-nums">{grau(Math.min(...minimas))}</span> e máxima de{" "}
-          <span className="font-mono tabular-nums">{grau(Math.max(...maximas))}</span>
+          {faixa && (
+            <>
+              Mínima de <span className="tabular-nums">{grau(Math.min(...minimas))}</span> e máxima de{" "}
+              <span className="tabular-nums">{grau(Math.max(...maximas))}</span> nas últimas 24 horas
+            </>
+          )}
+          {faixa && tudoCalmo ? ", vento calmo" : tudoCalmo ? "Vento calmo" : null}
         </p>
       )}
-    </Cartao>
+    </Bloco>
   )
 }
 
@@ -291,7 +269,7 @@ function Vento({ de, kmh }: { de: number | null; kmh: number | null }) {
           style={{ transform: `rotate(${v.giro}deg)` }}
         />
       )}
-      <span className="truncate font-mono tabular-nums">{v.texto}</span>
+      <span className="truncate tabular-nums">{v.texto}</span>
     </p>
   )
 }
@@ -341,17 +319,56 @@ function Recolhe({ aberto, children }: { aberto: boolean; children: React.ReactN
   )
 }
 
-const TINTA_ATIVA = "color-mix(in srgb, var(--color-primary) 7%, var(--color-card))"
-const FIO_ATIVO = "color-mix(in srgb, var(--color-primary) 30%, transparent)"
+/**
+ * o trilho da esquerda de uma lista que passa no mapa (as etapas da chuva, os imóveis, os rios): um fio cinza por item, e o da vez
+ * enche de cima para baixo no tempo dele, como o passador das cenas: dá para ver que vai trocar, e quando (correção: "só troca do
+ * nada"). Substitui a caixa acesa e a bolinha numerada: a vez é dita pelo fio que enche e pelo texto que acende, sem moldura.
+ */
+function Trilho({ acesa, duracaoMs }: { acesa: boolean; duracaoMs: number }) {
+  const reduzir = useReducedMotion()
+  return (
+    <span aria-hidden className="absolute bottom-1 left-0 top-1 w-[2px] overflow-hidden rounded-full bg-border">
+      <AnimatePresence>
+        {acesa && (
+          <motion.span
+            className="absolute inset-0 origin-top bg-primary"
+            initial={{ scaleY: reduzir ? 1 : 0, opacity: 1 }}
+            animate={{ scaleY: 1, opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ scaleY: { duration: reduzir ? 0 : duracaoMs / 1000, ease: "linear" }, opacity: { duration: 0.3 } }}
+          />
+        )}
+      </AnimatePresence>
+    </span>
+  )
+}
+
+/** "No mapa" na da vez, a resposta curta nas outras: na mesma coluna em todas as linhas, com crossfade (nada pisca) */
+function DireitaDaLinha({ acesa, resumo, className }: { acesa: boolean; resumo: React.ReactNode; className: string }) {
+  return (
+    <div className={`relative ${className}`}>
+      <AnimatePresence initial={false}>
+        <motion.span
+          key={acesa ? "no-mapa" : "resumo"}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.3 }}
+          className="absolute inset-0 flex items-center justify-end"
+        >
+          {acesa ? <span className="text-[11px] font-medium text-primary">No mapa</span> : resumo}
+        </motion.span>
+      </AnimatePresence>
+    </div>
+  )
+}
 
 /**
  * uma etapa do "Como está agora". As três ficam sempre à vista, na ordem em que passam no mapa: quem olha sabe o que vem. A da vez
- * fica acesa (fundo verde claro, número cheio, "No mapa"), aberta, e um fio embaixo enche no tempo dela, como o passador das
- * cenas: dá para ver que vai trocar, e quando (correção: "só troca do nada"). As outras ficam numa linha só, com a resposta curta
- * à direita, apagadas. Sem `duracaoMs` não há troca (uma etapa só): fica aberta, sem número nem destaque.
+ * acende o rótulo, abre e enche o trilho; as outras ficam numa linha só, com a resposta curta à direita, apagadas. Sem `duracaoMs`
+ * não há troca (uma etapa só): fica aberta, sem trilho.
  */
-function Etapa({ numero, rotulo, ativa, duracaoMs, frase, apoio, detalhe }: {
-  numero: number
+function Etapa({ rotulo, ativa, duracaoMs, frase, apoio, detalhe }: {
   rotulo: string
   ativa: boolean
   duracaoMs: number | null
@@ -360,63 +377,26 @@ function Etapa({ numero, rotulo, ativa, duracaoMs, frase, apoio, detalhe }: {
   /** o que só aparece na vez dela: o gráfico, a escala da cor */
   detalhe?: React.ReactNode
 }) {
-  const reduzir = useReducedMotion()
   const passo = duracaoMs != null
   const acesa = ativa && passo
   const aberta = ativa || !passo
   return (
-    <div
-      className={`relative overflow-hidden rounded-md px-3 transition-[background-color,box-shadow] duration-500 ${aberta ? "py-3" : "py-2.5"}`}
-      style={{ background: acesa ? TINTA_ATIVA : "transparent", boxShadow: acesa ? `inset 0 0 0 1px ${FIO_ATIVO}` : "inset 0 0 0 1px transparent" }}
-    >
-      <div className="flex h-5 items-center gap-2">
-        {passo && (
-          <span
-            aria-hidden
-            className={`flex h-[18px] w-[18px] flex-none items-center justify-center rounded-full font-mono text-[10px] font-semibold tabular-nums transition-colors duration-500 ${ativa ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
-          >
-            {numero}
-          </span>
-        )}
-        <p className={`flex-none text-xs font-medium transition-colors duration-500 ${ativa ? "text-foreground" : "text-muted-foreground"}`}>{rotulo}</p>
-        {/* à direita, na mesma coluna em todas: "No mapa" na da vez, a resposta curta nas outras (crossfade, nada pisca) */}
-        <div className="relative h-5 min-w-0 flex-1">
-          <AnimatePresence initial={false}>
-            <motion.span
-              key={acesa ? "no-mapa" : "resumo"}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.3 }}
-              className="absolute inset-0 flex items-center justify-end"
-            >
-              {acesa ? (
-                <span className="flex items-center gap-1 text-[10px] font-medium text-primary">
-                  <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-primary" />
-                  No mapa
-                </span>
-              ) : !aberta ? (
-                <span className="truncate text-xs text-muted-foreground">{frase}</span>
-              ) : null}
-            </motion.span>
-          </AnimatePresence>
-        </div>
+    <div className={`relative ${passo ? "pl-4" : ""}`}>
+      {passo && <Trilho acesa={acesa} duracaoMs={duracaoMs} />}
+      <div className="flex h-6 items-center gap-2">
+        <p className={`flex-none text-sm font-medium transition-colors duration-500 ${ativa ? "text-foreground" : "text-muted-foreground"}`}>{rotulo}</p>
+        <DireitaDaLinha
+          acesa={acesa}
+          resumo={!aberta ? <span className="truncate text-xs text-muted-foreground">{frase}</span> : null}
+          className="h-6 min-w-0 flex-1"
+        />
       </div>
       <Recolhe aberto={aberta}>
-        <div className="pt-2">
+        <div className="pb-1 pt-1">
           <Frase frase={frase} apoio={apoio} />
           {detalhe}
         </div>
       </Recolhe>
-      {acesa && !reduzir && (
-        <motion.span
-          aria-hidden
-          className="absolute bottom-0 left-0 h-0.5 w-full origin-left bg-primary"
-          initial={{ scaleX: 0 }}
-          animate={{ scaleX: 1 }}
-          transition={{ duration: duracaoMs / 1000, ease: "linear" }}
-        />
-      )}
     </div>
   )
 }
@@ -462,7 +442,7 @@ function LinhaDasNuvens({ s }: { s: SateliteNaCena }) {
   if (s.total < 2) {
     return (
       <p className="pt-3 text-[10px] text-muted-foreground">
-        Imagem das <span className="font-mono tabular-nums">{hora(s.ate)}</span>
+        Imagem das <span className="tabular-nums">{hora(s.ate)}</span>
       </p>
     )
   }
@@ -471,7 +451,7 @@ function LinhaDasNuvens({ s }: { s: SateliteNaCena }) {
   const andar = reduzir ? undefined : `${PASSO_NUVENS_MS}ms linear`
   return (
     <div className="flex items-center gap-2 pt-3 text-[10px] text-muted-foreground">
-      <span className="font-mono tabular-nums">{hora(s.de)}</span>
+      <span className="tabular-nums">{hora(s.de)}</span>
       <div className="relative h-px flex-1 bg-border">
         <span aria-hidden className="absolute inset-y-0 left-0 bg-primary" style={{ width: `${fracao * 100}%`, transition: andar && `width ${andar}` }} />
         <span
@@ -481,7 +461,7 @@ function LinhaDasNuvens({ s }: { s: SateliteNaCena }) {
         />
       </div>
       {/* a ponta da direita é a imagem mais nova: ganha peso quando o ponto chega nela */}
-      <span className={`font-mono tabular-nums transition-colors duration-300 ${s.indice === s.total - 1 ? "font-medium text-foreground" : ""}`}>{hora(s.ate)}</span>
+      <span className={`tabular-nums transition-colors duration-300 ${s.indice === s.total - 1 ? "font-medium text-foreground" : ""}`}>{hora(s.ate)}</span>
     </div>
   )
 }
@@ -507,7 +487,7 @@ function SerieDeHoras({ serie }: { serie: HoraDaSerie[] }) {
           )
         })}
       </div>
-      <div className="relative mt-1 h-3 font-mono text-[10px] tabular-nums text-muted-foreground">
+      <div className="relative mt-1 h-3 text-[10px] tabular-nums text-muted-foreground">
         {marcas.map((i, k) => (
           <span
             key={i}
@@ -553,13 +533,11 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
   const tomAgora = [temEstacoes ? porHora.tom : modelo.tom, temEstacoes ? noDia.tom : "neutro", sat?.tom ?? "neutro"].reduce(pior)
   return (
     <>
-      <Cartao titulo="Como está agora" icone={CloudRain} tom={tomAgora} ordem={0}>
-        {/* as etapas encostam na borda do cartão por dentro: o fundo aceso precisa de folga em volta do texto */}
-        <div className="-mx-3 -mb-1 space-y-1.5">
+      <Bloco titulo="Como está agora" cor={COR.agua} tom={tomAgora} ordem={0}>
+        <div className="space-y-3">
           {temEstacoes ? (
             <>
               <Etapa
-                numero={1}
                 rotulo="Chuva por hora"
                 ativa={fase === "hora"}
                 duracaoMs={ETAPA_MS.hora}
@@ -584,7 +562,6 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
                 }
               />
               <Etapa
-                numero={2}
                 rotulo="Últimas 24 horas"
                 ativa={fase === "dia"}
                 duracaoMs={sat ? ETAPA_MS.dia : ateOFim(ETAPA_MS.hora)}
@@ -616,7 +593,6 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
             </>
           ) : (
             <Etapa
-              numero={1}
               rotulo="Pelo modelo do tempo"
               ativa={fase !== "nuvens"}
               duracaoMs={sat ? ETAPA_MS.hora + ETAPA_MS.dia : null}
@@ -626,7 +602,6 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
           )}
           {satelite != null && (
             <Etapa
-              numero={temEstacoes ? 3 : 2}
               rotulo="Nuvens no satélite"
               ativa={fase === "nuvens"}
               // sem imagem nova não há a vez das nuvens: a etapa fica numa linha só, dizendo isso
@@ -643,9 +618,9 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
             />
           )}
         </div>
-      </Cartao>
+      </Bloco>
       {p && (
-        <Cartao titulo="Vai chover?" icone={CloudRain} tom={vai.tom} ordem={1}>
+        <Bloco titulo="Vai chover?" cor={COR.agua} tom={vai.tom} ordem={1}>
           {/* a frase diz o dia, e a barra acesa é esse dia: o olho vai da frase à barra sem procurar (vaiChover). O apoio só aparece
               quando outro dia tem chuva forte */}
           <Frase frase={vai.frase} apoio={vai.apoio} />
@@ -664,7 +639,7 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
               })}
             />
           </div>
-        </Cartao>
+        </Bloco>
       )}
     </>
   )
@@ -681,9 +656,9 @@ function PontasDosDias() {
 }
 
 /**
- * um imóvel na lista de uma cena por imóvel (focos, desmatamento), no desenho das etapas da chuva: todos à vista, na ordem em que
- * o mapa passa por eles, com o número que o imóvel leva no mapa. O da vez fica aceso e aberto, com o histórico, e um fio embaixo
- * enche no tempo dele; os outros ficam numa linha, com o resumo à direita, na mesma coluna em todas as linhas (no da vez, "No mapa").
+ * um imóvel na lista de uma cena por imóvel (focos, desmatamento) ou um rio, no desenho das etapas da chuva: todos à vista, na ordem
+ * em que o mapa passa por eles, com o número que levam no mapa. O da vez acende, abre com o histórico e enche o trilho; os outros
+ * ficam numa linha, com o resumo à direita, na mesma coluna em todas as linhas (no da vez, "No mapa").
  */
 function LinhaImovel({ numero, nome, resumo, larguraResumo, ativa, duracaoMs, frase, apoio, detalhe }: {
   numero: number
@@ -699,58 +674,25 @@ function LinhaImovel({ numero, nome, resumo, larguraResumo, ativa, duracaoMs, fr
   /** o que só aparece na vez dele: o mês e o histórico */
   detalhe: React.ReactNode
 }) {
-  const reduzir = useReducedMotion()
   return (
-    <div
-      className={`relative overflow-hidden rounded-md px-3 transition-[background-color,box-shadow] duration-500 ${ativa ? "py-3" : "py-2.5"}`}
-      style={{ background: ativa ? TINTA_ATIVA : "transparent", boxShadow: ativa ? `inset 0 0 0 1px ${FIO_ATIVO}` : "inset 0 0 0 1px transparent" }}
-    >
-      {/* o nome da fazenda é o que se lê de longe (pedido: "o nome da fazenda precisa ficar mais evidente"): o maior texto da linha */}
+    <div className="relative pl-4">
+      <Trilho acesa={ativa} duracaoMs={duracaoMs} />
+      {/* o nome da fazenda é o que se lê de longe (pedido: "o nome da fazenda precisa ficar mais evidente"): o maior texto da linha.
+          O número é o mesmo do mapa, sem bolinha: acende junto com o nome */}
       <div className="flex h-7 items-center gap-2.5">
-        <span
-          aria-hidden
-          className={`flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full font-mono text-[11px] font-semibold tabular-nums transition-colors duration-500 ${ativa ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
-        >
+        <span aria-hidden className={`w-4 flex-none text-right text-[13px] font-semibold tabular-nums transition-colors duration-500 ${ativa ? "text-primary" : "text-muted-foreground"}`}>
           {numero}
         </span>
-        <p className={`min-w-0 flex-1 truncate text-base font-semibold leading-tight transition-colors duration-500 ${ativa ? "text-foreground" : "text-foreground/70"}`}>{nome}</p>
-        <div className={`relative h-7 flex-none ${larguraResumo}`}>
-          <AnimatePresence initial={false}>
-            <motion.span
-              key={ativa ? "no-mapa" : "resumo"}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.3 }}
-              className="absolute inset-0 flex items-center justify-end"
-            >
-              {ativa ? (
-                <span className="flex items-center gap-1 text-[10px] font-medium text-primary">
-                  <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-primary" />
-                  No mapa
-                </span>
-              ) : (
-                <span className="whitespace-nowrap text-xs text-muted-foreground">{resumo}</span>
-              )}
-            </motion.span>
-          </AnimatePresence>
-        </div>
+        <p className={`min-w-0 flex-1 truncate text-base font-semibold leading-tight transition-colors duration-500 ${ativa ? "text-foreground" : "text-foreground/60"}`}>{nome}</p>
+        <DireitaDaLinha acesa={ativa} resumo={<span className="whitespace-nowrap text-xs text-muted-foreground">{resumo}</span>} className={`h-7 flex-none ${larguraResumo}`} />
       </div>
       <Recolhe aberto={ativa}>
-        <div className="pt-2">
+        {/* o texto aberto começa no eixo do nome, não no do número */}
+        <div className="pb-1 pl-[26px] pt-1">
           <Frase frase={frase} apoio={apoio} />
           {detalhe}
         </div>
       </Recolhe>
-      {ativa && !reduzir && (
-        <motion.span
-          aria-hidden
-          className="absolute bottom-0 left-0 h-0.5 w-full origin-left bg-primary"
-          initial={{ scaleX: 0 }}
-          animate={{ scaleX: 1 }}
-          transition={{ duration: duracaoMs / 1000, ease: "linear" }}
-        />
-      )}
     </div>
   )
 }
@@ -765,7 +707,7 @@ function MesEAnos({ mes, rotuloMes, anos, rotuloAnos, cor, textoAno }: {
   textoAno: (v: number) => string
 }) {
   return (
-    <div className="flex items-end gap-4 pt-3">
+    <div className="flex items-start gap-4 pt-3">
       <div className="min-w-0 flex-1">
         <p className="text-[10px] leading-none text-muted-foreground">{rotuloMes}</p>
         <div className="mt-1.5">{mes}</div>
@@ -780,35 +722,35 @@ function MesEAnos({ mes, rotuloMes, anos, rotuloAnos, cor, textoAno }: {
   )
 }
 
-/** o número grande do cartão do mês; o zero fica cinza, como no placar da abertura (o número que aparece é o que pede atenção) */
+/** o número grande do mês, com a unidade ao lado; o zero fica cinza, como no placar da abertura (o que aparece é o que pede atenção) */
 function NumeroDoMes({ valor, zero, legenda }: { valor: string; zero: boolean; legenda: string }) {
   return (
-    <div className="flex-none">
-      <p className={`font-mono text-4xl font-medium tabular-nums leading-none tracking-tight ${zero ? "text-muted-foreground" : ""}`}>{valor}</p>
-      <p className="mt-1.5 text-sm text-muted-foreground">{legenda}</p>
-    </div>
+    <p className="flex flex-none items-baseline gap-1.5">
+      <span className={`text-5xl font-semibold tabular-nums leading-none tracking-tight ${zero ? "text-muted-foreground/70" : ""}`}>{valor}</span>
+      <span className="text-sm text-muted-foreground">{legenda}</span>
+    </p>
   )
 }
 
 /** a lista "Onde…" de uma cena por imóvel: os imóveis da volta, na ordem do mapa, e o que não coube numa linha embaixo */
-function ListaDeImoveis({ titulo, icone, vazio, linhas, rodape }: {
+function ListaDeImoveis({ titulo, cor, vazio, linhas, rodape }: {
   titulo: string
-  icone: LucideIcon
+  cor: string
   vazio: { frase: string; apoio: string }
   linhas: React.ReactNode[]
   rodape: string[]
 }) {
   return (
-    <Cartao titulo={titulo} icone={icone} ordem={1} compacto>
+    <Bloco titulo={titulo} cor={cor} ordem={1}>
       {linhas.length === 0 ? (
         <Frase frase={vazio.frase} apoio={vazio.apoio} />
       ) : (
         <>
-          <div className="-mx-3 -mb-1 space-y-1.5">{linhas}</div>
-          {rodape.length > 0 && <p className="mt-3 text-xs text-muted-foreground">{rodape.join(" · ")}</p>}
+          <div className="space-y-3">{linhas}</div>
+          {rodape.length > 0 && <p className="mt-4 text-xs text-muted-foreground">{rodape.join(" · ")}</p>}
         </>
       )}
-    </Cartao>
+    </Bloco>
   )
 }
 
@@ -840,7 +782,7 @@ function CenaFocos({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela;
   ].filter((x): x is string => x != null)
   return (
     <>
-      <Cartao titulo="Focos de calor nos últimos 30 dias" icone={Flame} tom={e.tom} ordem={0}>
+      <Bloco titulo="Focos de calor nos últimos 30 dias" cor={COR.fogo} tom={e.tom} ordem={0}>
         <div className="flex items-end gap-5">
           <NumeroDoMes valor={String(c.mes)} zero={c.mes === 0} legenda={c.mes === 1 ? "foco" : "focos"} />
           <div className="min-w-0 flex-1">
@@ -848,13 +790,13 @@ function CenaFocos({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela;
             <PontasDosDias />
           </div>
         </div>
-        {apoio && <p className="mt-2 text-xs text-muted-foreground">{apoio}</p>}
-      </Cartao>
+        {apoio && <p className="mt-3 text-xs text-muted-foreground">{apoio}</p>}
+      </Bloco>
       {/* sem foco no mês não há onde: a cena fica só com o zero */}
       {c.mes > 0 && (
         <ListaDeImoveis
           titulo="Onde caíram"
-          icone={Flame}
+          cor={COR.fogo}
           vazio={{ frase: "Nenhum caiu em imóvel rural", apoio: "Fora dos imóveis do Cadastro Ambiental Rural" }}
           rodape={rodape}
           linhas={daVez.map((g, i) => {
@@ -864,7 +806,7 @@ function CenaFocos({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela;
                 key={g.imovel.cod}
                 numero={i + 1}
                 nome={nomeDoImovel(g.imovel)}
-                resumo={<><span className="font-mono tabular-nums">{g.focos}</span> {g.focos === 1 ? "foco" : "focos"}</>}
+                resumo={<><span className="tabular-nums">{g.focos}</span> {g.focos === 1 ? "foco" : "focos"}</>}
                 larguraResumo="w-16"
                 ativa={passo === i + 1}
                 duracaoMs={(cena.passos?.[i + 1]?.segundos ?? 0) * 1000}
@@ -911,9 +853,9 @@ function CenaDesmatamento({ cena, dados, hoje, passo }: { cena: Cena; dados: Dad
   ].filter((x): x is string => x != null)
   return (
     <>
-      <Cartao titulo="Desmatamento nos últimos 30 dias" icone={TreePine} tom={e.tom} ordem={0}>
+      <Bloco titulo="Desmatamento nos últimos 30 dias" cor={COR.mata} tom={e.tom} ordem={0}>
         <NumeroDoMes valor={num(total)} zero={e.recentes.length === 0} legenda="hectares" />
-        {apoio && <p className="mt-2 text-xs text-muted-foreground">{apoio}</p>}
+        {apoio && <p className="mt-3 text-xs text-muted-foreground">{apoio}</p>}
         {/* o exemplo do ambiente de teste é dito na tela: ninguém confunde com alerta de verdade */}
         {(dados.alertasDeExemplo?.length ?? 0) > 0 && (
           <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -921,12 +863,12 @@ function CenaDesmatamento({ cena, dados, hoje, passo }: { cena: Cena; dados: Dad
             Alerta de exemplo: só no ambiente de teste
           </p>
         )}
-      </Cartao>
+      </Bloco>
       {/* sem alerta no mês não há onde: a cena fica só com o zero */}
       {e.recentes.length > 0 && (
         <ListaDeImoveis
           titulo="Onde foi"
-          icone={TreePine}
+          cor={COR.mata}
           vazio={{ frase: "Nenhum alerta em imóvel rural", apoio: "Fora dos imóveis do Cadastro Ambiental Rural" }}
           rodape={rodape}
           linhas={daVez.map((g, i) => {
@@ -936,7 +878,7 @@ function CenaDesmatamento({ cena, dados, hoje, passo }: { cena: Cena; dados: Dad
                 key={g.imovel.cod}
                 numero={i + 1}
                 nome={nomeDoImovel(g.imovel)}
-                resumo={<><span className="font-mono tabular-nums">{num(g.ha)}</span> {g.ha === 1 ? "hectare" : "hectares"}</>}
+                resumo={<><span className="tabular-nums">{num(g.ha)}</span> {g.ha === 1 ? "hectare" : "hectares"}</>}
                 larguraResumo="w-24"
                 ativa={passo === i + 1}
                 duracaoMs={(cena.passos?.[i + 1]?.segundos ?? 0) * 1000}
@@ -949,7 +891,7 @@ function CenaDesmatamento({ cena, dados, hoje, passo }: { cena: Cena; dados: Dad
                       <ul className="space-y-1 text-xs">
                         {g.alertas.slice(0, 3).map((a) => (
                           <li key={a.id} className="flex items-baseline justify-between gap-2">
-                            <span className="font-mono tabular-nums">{hectares(a.ha)}</span>
+                            <span className="tabular-nums">{hectares(a.ha)}</span>
                             <span className="truncate text-muted-foreground">{quando(a.data, hoje)}</span>
                           </li>
                         ))}
@@ -1044,8 +986,8 @@ function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; 
   const idsDosPassos = (cena.passos ?? []).slice(1).map((p) => p.imovel)
   const daVez = [...idsDosPassos.flatMap((id) => pontos.filter((p) => p.id === id)), ...pontos.filter((p) => !idsDosPassos.includes(p.id))]
   return (
-    <Cartao titulo="Rios agora" icone={Waves} tom={cena.tom} ordem={0} compacto>
-      <div className="-mx-3 -mb-1 space-y-1.5">
+    <Bloco titulo="Rios agora" cor={COR.agua} tom={cena.tom} ordem={0}>
+      <div className="space-y-3">
         {daVez.map((p, i) => {
           const indice = idsDosPassos.indexOf(p.id)
           return (
@@ -1071,7 +1013,7 @@ function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; 
           )
         })}
       </div>
-    </Cartao>
+    </Bloco>
   )
 }
 

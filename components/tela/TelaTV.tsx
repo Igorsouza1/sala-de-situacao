@@ -387,23 +387,23 @@ function Painel({ seguro, regiao, cena, indice, carga, corpo, hora }: {
         </div>
       </header>
 
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/50" style={{ paddingLeft: esquerda }}>
+      {/* o corpo é uma superfície só, sem cartões (boletim, não painel de controle): os assuntos se separam por espaço e um fio. O
+          texto começa onde começa o brasão, no mesmo eixo do cabeçalho */}
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-card" style={{ paddingLeft: esquerda }}>
         {carga === "carregando" && (
-          <div className="space-y-4 p-4" aria-busy>
+          <div className="divide-y divide-border px-7 pt-5" aria-busy>
             {[0, 1, 2].map((i) => (
-              <div key={i} className="rounded-lg border border-border bg-card p-4">
-                <Skeleton className="h-4 w-1/3" />
-                <Skeleton className="mt-3 h-5 w-3/4" />
+              <div key={i} className="py-5 first:pt-1">
+                <Skeleton className="h-3.5 w-1/3" />
+                <Skeleton className="mt-3 h-8 w-1/2" />
               </div>
             ))}
           </div>
         )}
         {carga === "erro" && (
-          <div className="p-4">
-            <div className="rounded-lg border border-border bg-card p-4">
-              <p className="text-base font-semibold">Não conseguimos carregar o boletim</p>
-              <p className="mt-0.5 text-xs text-muted-foreground">Tentamos de novo sozinhos em um minuto.</p>
-            </div>
+          <div className="px-7 pt-6">
+            <p className="text-base font-semibold">Não conseguimos carregar o boletim</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">Tentamos de novo sozinhos em um minuto.</p>
           </div>
         )}
         {cena && (
@@ -414,18 +414,18 @@ function Painel({ seguro, regiao, cena, indice, carga, corpo, hora }: {
               animate={{ opacity: 1, x: 0 }}
               exit={reduzir ? { opacity: 0 } : { opacity: 0, x: 8 }}
               transition={{ duration: 0.3, ease: [0.2, 0.8, 0.2, 1] }}
-              className="space-y-4 p-4"
+              className="flex h-full flex-col px-7 pb-3 pt-5"
             >
               {corpo}
-              {/* a fonte fica junto do que ela explica, logo abaixo dos cartões, baixinho; a abertura não tem uma fonte só e não diz nada */}
-              {cena.fonte && <p className="px-1 text-[10px] text-muted-foreground">Dados: {cena.fonte}</p>}
+              {/* a fonte fica embaixo, uma vez só, baixinho; a abertura não tem uma fonte só e não diz nada */}
+              {cena.fonte && <p className="mt-auto pt-3 text-[10px] text-muted-foreground">Dados: {cena.fonte}</p>}
             </motion.div>
           </AnimatePresence>
         )}
       </div>
 
       {/* a marca assina a barra, embaixo e baixinho, e a hora fica no canto oposto: os dois estão lá, sem pedir atenção */}
-      <footer className="flex flex-none items-center gap-1.5 bg-muted/50 px-5 text-muted-foreground" style={{ height: 40 + y, paddingBottom: y, paddingLeft: 20 + esquerda }}>
+      <footer className="flex flex-none items-center gap-1.5 border-t border-border bg-card px-5 text-muted-foreground" style={{ height: 40 + y, paddingBottom: y, paddingLeft: 20 + esquerda }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/logo-01.jpeg" alt="" className="h-4 w-4 rounded-sm object-cover opacity-60 mix-blend-multiply" />
         <span className="whitespace-nowrap text-[11px] font-medium tracking-wide">GEO PRISMA</span>
@@ -449,7 +449,7 @@ function Hora({ agora, geradoEm, velho }: { agora: Date; geradoEm: string | null
       <p className={`transition-opacity duration-300 ${noNavegador ? "opacity-100" : "opacity-0"}`}>
         {noNavegador ? (
           <>
-            <span className="font-mono font-medium tabular-nums">{format(agora, "HH:mm")}</span> · {dia}
+            <span className="font-medium tabular-nums">{format(agora, "HH:mm")}</span> · {dia}
           </>
         ) : (
           "\u00a0"
