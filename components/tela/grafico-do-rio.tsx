@@ -59,6 +59,10 @@ interface LinhaDoGrafico {
   faixas?: Faixa[]
   /** o maior valor do período, marcado e escrito quando é notícia */
   pico?: { t: number; v: number; texto: string } | null
+  /** para onde a linha caminha: da última medida (`desde`) às previstas, com a faixa do que costuma acontecer */
+  previsao?: { desde: Ponto; pontos: { t: number; v: number; de: number; ate: number }[] } | null
+  /** as colunas previstas (a chuva que a previsão diz até cada medida que vem) */
+  previstas?: Ponto[]
 }
 
 interface GraficoDoRio {
@@ -66,6 +70,8 @@ interface GraficoDoRio {
   linhas: LinhaDoGrafico[]
   inicio: number
   fim: number
+  /** o começo de hoje: a coluna de hoje; depois dela, os dias da previsão (quando há) */
+  hoje: number
   fechados: { t0: number; t1: number; como: string }[]
   fonte: string
   /** a hora da tela: a leitura de há pouco é "Agora" */
@@ -141,11 +147,15 @@ function graficoDoMiranda(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
   if (temChuva) {
     linhas.push({ rotulo: "Chuva na estação, em milímetros: uma coluna por dia", resumo: `${mm(somaDoPeriodo(chuva))} no período`, tipo: "barras", pontos: pontosDoDia(chuva), altura: 90, texto: mm, fator: 1, unidade: "mm", buraco: DIA_MS })
   }
-  return { titulo: `${p.titulo} ${periodo(dias)}`, linhas, inicio, fim: comecoDoDia(dias[dias.length - 1]) + DIA_MS, fechados: [], fonte: `Medido pela ANA na ${p.onde}, de 15 em 15 minutos`, agora: hoje.getTime(), coordenadas: coordenadas(p.ponto) }
+  return { titulo: `${p.titulo} ${periodo(dias)}`, linhas, inicio, fim: comecoDoDia(dias[dias.length - 1]) + DIA_MS, hoje: comecoDoDia(dias[dias.length - 1]), fechados: [], fonte: `Medido pela ANA na ${p.onde}, de 15 em 15 minutos`, agora: hoje.getTime(), coordenadas: coordenadas(p.ponto) }
 }
 
-/** o Rio Formoso pela planilha do balneário: a transparência e a régua com o normal do mês, e a chuva do pluviômetro */
-function graficoDoFormoso(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
+/**
+ * o Rio Formoso pela planilha do balneário: a transparência e a régua com o normal do mês, e a chuva do pluviômetro. Com a
+ * previsão do turvamento, a transparência continua tracejada pelas próximas medidas, com a faixa do que costuma acontecer, e a
+ * chuva prevista entra em colunas claras (pedido: "não conseguimos mostrar isso no gráfico através de uma linha, previsão?")
+ */
+function graficoDoFormoso(p: PontoDeRio, hoje: Date, turvamento: PrevisaoTurvamento | null): GraficoDoRio | null {
   const f = p.formoso
   if (!f) return null
   const dias = diasDoGrafico(hoje)
@@ -153,6 +163,7 @@ function graficoDoFormoso(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
   const nivel = serieDoFormoso(f, hoje, "nivel")
   const chuva = serieDoFormoso(f, hoje, "chuva")
   const normal = (campo: "transparencia" | "nivel") => (dia: string) => normalDoFormoso(f, parseISO(`${dia}T12:00:00`))[campo]
+  const caminho = turvamento?.caminho ?? null
   const todas: LinhaDoGrafico[] = [
     {
       rotulo: "Transparência, em metros: até onde se vê o fundo",
@@ -164,17 +175,27 @@ function graficoDoFormoso(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
       unidade: "m",
       buraco: 2.5 * DIA_MS,
       faixas: faixasPorMes(dias, normal("transparencia")),
+      previsao: caminho
+        ? {
+            desde: { t: noMeioDoDia(caminho.desde.dia), v: caminho.desde.transparencia },
+            pontos: caminho.pontos.map((x) => ({ t: noMeioDoDia(x.dia), v: x.transparencia, de: x.de, ate: x.ate })),
+          }
+        : null,
     },
     { rotulo: "Régua do rio, em metros", tipo: "linha", pontos: pontosDoDia(nivel), altura: 84, texto: regua, fator: 1, unidade: "m", buraco: 2.5 * DIA_MS, faixas: faixasPorMes(dias, normal("nivel")) },
-    { rotulo: "Chuva, em milímetros: uma coluna por dia", resumo: `${mm(somaDoPeriodo(chuva))} no período`, tipo: "barras", pontos: pontosDoDia(chuva), altura: 80, texto: mm, fator: 1, unidade: "mm", buraco: DIA_MS },
+    { rotulo: "Chuva, em milímetros: uma coluna por dia", resumo: `${mm(somaDoPeriodo(chuva))} no período`, tipo: "barras", pontos: pontosDoDia(chuva), altura: 80, texto: mm, fator: 1, unidade: "mm", buraco: DIA_MS,
+      previstas: caminho ? (turvamento?.dias ?? []).map((d) => ({ t: noMeioDoDia(d.dia), v: d.chuvaAteLa })) : [] },
   ]
   const linhas = todas.filter((l) => l.pontos.length > 0)
   if (linhas.length === 0) return null
+  const ultimoPrevisto = caminho?.pontos[caminho.pontos.length - 1]?.dia
+  const fimDoHistorico = comecoDoDia(dias[dias.length - 1]) + DIA_MS
   return {
-    titulo: `${p.titulo} ${periodo(dias)}`,
+    titulo: caminho ? `${p.titulo} no último mês e a previsão` : `${p.titulo} ${periodo(dias)}`,
     linhas,
     inicio: comecoDoDia(dias[0]),
-    fim: comecoDoDia(dias[dias.length - 1]) + DIA_MS,
+    fim: ultimoPrevisto ? Math.max(fimDoHistorico, comecoDoDia(ultimoPrevisto) + DIA_MS) : fimDoHistorico,
+    hoje: comecoDoDia(dias[dias.length - 1]),
     fechados: diasFechados(f, hoje).map((x) => ({ t0: comecoDoDia(x.de), t1: comecoDoDia(x.ate) + DIA_MS, como: x.como })),
     fonte: "Anotado todo dia pela equipe do Balneário Municipal",
     agora: hoje.getTime(),
@@ -183,9 +204,9 @@ function graficoDoFormoso(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
 }
 
 /** o gráfico do ponto, quando ele tem série (o Miranda pela ANA, o Formoso pela planilha); null para a coleta solta */
-export function graficoDoRio(p: PontoDeRio | null, hoje: Date): GraficoDoRio | null {
+export function graficoDoRio(p: PontoDeRio | null, hoje: Date, turvamento: PrevisaoTurvamento | null = null): GraficoDoRio | null {
   if (!p) return null
-  return p.telemetria ? graficoDoMiranda(p, hoje) : p.formoso ? graficoDoFormoso(p, hoje) : null
+  return p.telemetria ? graficoDoMiranda(p, hoje) : p.formoso ? graficoDoFormoso(p, hoje, turvamento) : null
 }
 
 /**
@@ -219,9 +240,12 @@ function Noticia({ tom, frase, apoio = null }: { tom: Tom; frase: string; apoio?
  * o cartão do mês do rio da vez, no mapa à esquerda do ponto (o mapa reserva o espaço, ver `folga` na TelaTV). Entra crescendo e
  * sai encolhendo, em crossfade com o do próximo rio (8.1)
  */
-export function GraficoNoMapa({ p, hoje, esquerda, cima, baixo }: { p: PontoDeRio | null; hoje: Date; esquerda: number; cima: number; baixo: number }) {
+export function GraficoNoMapa({ p, hoje, turvamento = null, esquerda, cima, baixo }: {
+  p: PontoDeRio | null; hoje: Date; turvamento?: PrevisaoTurvamento | null; esquerda: number; cima: number; baixo: number
+}) {
   const reduzir = useReducedMotion()
-  const g = graficoDoRio(p, hoje)
+  const g = graficoDoRio(p, hoje, turvamento)
+  const comPrevisao = g?.linhas.some((l) => l.previsao) ?? false
   return (
     <div className="absolute flex items-center" style={{ left: esquerda, top: cima, bottom: baixo, width: LARGURA_GRAFICO }}>
       <AnimatePresence mode="wait">
@@ -249,6 +273,15 @@ export function GraficoNoMapa({ p, hoje, esquerda, cima, baixo }: { p: PontoDeRi
                   O normal do mês
                 </span>
               )}
+              {comPrevisao && (
+                <span className="flex items-center gap-1.5">
+                  <svg aria-hidden width={16} height={12}>
+                    <rect x={0} y={2} width={16} height={8} rx={2} style={{ fill: FAIXA_PREVISTA }} />
+                    <line x1={1} x2={15} y1={6} y2={6} strokeDasharray="4 3" style={{ stroke: AGUA, strokeWidth: 2 }} />
+                  </svg>
+                  Previsão e o que costuma acontecer
+                </span>
+              )}
               {g.fechados.length > 0 && (
                 <span className="flex items-center gap-1.5">
                   <span aria-hidden className="h-3 w-4 rounded-[2px]" style={{ background: FUNDO_FECHADO }} />
@@ -272,9 +305,25 @@ const FUNDO_NORMAL = "color-mix(in srgb, var(--color-muted-foreground) 16%, tran
 const FUNDO_FECHADO = "color-mix(in srgb, var(--color-crit) 15%, transparent)"
 const FUNDO_HOJE = "color-mix(in srgb, var(--color-primary) 10%, transparent)"
 const AGUA = "var(--color-water)"
+/** os dias que ainda vêm, num cinza bem leve: ali o gráfico é previsão */
+const FUNDO_FUTURO = "color-mix(in srgb, var(--color-muted-foreground) 7%, transparent)"
+/** a faixa da previsão e as colunas da chuva prevista: a água, clara */
+const FAIXA_PREVISTA = "color-mix(in srgb, var(--color-water) 22%, transparent)"
+const CHUVA_PREVISTA = "color-mix(in srgb, var(--color-water) 40%, transparent)"
 
-/** a posição de um instante na largura do desenho */
-const xDe = (g: GraficoDoRio) => (t: number) => ((t - g.inicio) / (g.fim - g.inicio)) * LARGURA_PLOT
+/** a largura dos dias da previsão, à direita de hoje: com a mesma escala do mês, dois dias seriam um risco de 27 px */
+const ZONA_PREVISAO = 84
+
+/**
+ * a posição de um instante na largura do desenho. Com previsão, o mês vai até o fim de hoje e os dias que vêm ganham a zona da
+ * direita, separada e escrita "Previsão" no eixo
+ */
+const xDe = (g: GraficoDoRio) => {
+  const fimDeHoje = g.hoje + DIA_MS
+  if (g.fim <= fimDeHoje) return (t: number) => ((t - g.inicio) / (g.fim - g.inicio)) * LARGURA_PLOT
+  const meio = LARGURA_PLOT - ZONA_PREVISAO
+  return (t: number) => (t <= fimDeHoje ? ((t - g.inicio) / (fimDeHoje - g.inicio)) * meio : meio + ((t - fimDeHoje) / (g.fim - fimDeHoje)) * ZONA_PREVISAO)
+}
 
 /** a escala da esquerda: o menor passo redondo que dá no máximo 4 marcas entre `de` e `ate` (na unidade escrita) */
 function marcasDaEscala(de: number, ate: number): { valores: number[]; casas: number } {
@@ -293,7 +342,7 @@ function marcasDaEscala(de: number, ate: number): { valores: number[]; casas: nu
 /** as semanas para trás a partir de hoje: as datas do eixo e as linhas finas atrás do desenho */
 function semanas(g: GraficoDoRio): number[] {
   const out: number[] = []
-  for (let t = g.fim - DIA_MS / 2; t > g.inicio; t -= 7 * DIA_MS) out.push(t)
+  for (let t = g.hoje + DIA_MS / 2; t > g.inicio; t -= 7 * DIA_MS) out.push(t)
   return out
 }
 
@@ -315,6 +364,11 @@ function Eixo({ g }: { g: GraficoDoRio }) {
           {i === 0 ? "Hoje" : diaCurto(t)}
         </text>
       ))}
+      {g.fim > g.hoje + DIA_MS && (
+        <text x={(x(g.hoje + DIA_MS) + LARGURA_PLOT) / 2} y={14} textAnchor="middle" style={{ fontSize: 11, fontWeight: 500, fill: "var(--color-muted-foreground)" }}>
+          Previsão
+        </text>
+      )}
       </g>
     </svg>
   )
@@ -325,7 +379,12 @@ function LinhaDoRio({ l, g, ordem }: { l: LinhaDoGrafico; g: GraficoDoRio; ordem
   const reduzir = useReducedMotion()
   const x = xDe(g)
   const A = l.altura
-  const valores = [...l.pontos.map((p) => p.v), ...(l.faixas ?? []).flatMap((f) => [f.de, f.ate])]
+  const valores = [
+    ...l.pontos.map((p) => p.v),
+    ...(l.faixas ?? []).flatMap((f) => [f.de, f.ate]),
+    ...(l.previsao?.pontos ?? []).flatMap((p) => [p.de, p.ate]),
+    ...(l.previstas ?? []).map((p) => p.v),
+  ]
   const max = Math.max(...valores, l.tipo === "barras" ? 1 : -Infinity)
   const min = l.tipo === "barras" ? 0 : Math.min(...valores)
   const faixa = max - min || 1
@@ -344,7 +403,8 @@ function LinhaDoRio({ l, g, ordem }: { l: LinhaDoGrafico; g: GraficoDoRio; ordem
   })
   const caminho = (tr: Ponto[]) => tr.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join("")
   const ultimo = l.pontos[l.pontos.length - 1]
-  const hojeComeca = g.fim - DIA_MS
+  const hojeComeca = g.hoje
+  const amanhaComeca = g.hoje + DIA_MS
   // o último valor e de quando ele é: a leitura de até 3 horas é "Agora"; senão "Hoje" ou "Ontem" (a coleta de ontem não é
   // escrita como se fosse de hoje); mais velho que ontem, a calha fica vazia
   const quando = !ultimo ? null
@@ -352,7 +412,7 @@ function LinhaDoRio({ l, g, ordem }: { l: LinhaDoGrafico; g: GraficoDoRio; ordem
       : ultimo.t >= hojeComeca ? "Hoje"
         : ultimo.t >= hojeComeca - DIA_MS ? "Ontem" : null
   const ultimoValor = quando ? ultimo : null
-  const larguraBarra = Math.max(3, (DIA_MS / (g.fim - g.inicio)) * LARGURA_PLOT * 0.66)
+  const larguraBarra = Math.max(3, (x(g.hoje + DIA_MS) - x(g.hoje)) * 0.66)
   // o valor de hoje e, em cima dele, a palavra "Hoje"
   const yTexto = (v: number) => Math.min(A - 2, Math.max(26, y(v) + 5))
   const escala = marcasDaEscala(chao * l.fator, teto * l.fator)
@@ -375,7 +435,9 @@ function LinhaDoRio({ l, g, ordem }: { l: LinhaDoGrafico; g: GraficoDoRio; ordem
         ))}
         <g transform={`translate(${EIXO_Y},0)`}>
         {/* hoje: a última coluna, num azul bem leve, em todas as linhas */}
-        <rect x={x(hojeComeca)} y={0} width={LARGURA_PLOT - x(hojeComeca)} height={A} style={{ fill: FUNDO_HOJE }} />
+        <rect x={x(hojeComeca)} y={0} width={x(amanhaComeca) - x(hojeComeca)} height={A} style={{ fill: FUNDO_HOJE }} />
+        {/* os dias da previsão, depois de hoje */}
+        {g.fim > amanhaComeca && <rect x={x(amanhaComeca)} y={0} width={LARGURA_PLOT - x(amanhaComeca)} height={A} style={{ fill: FUNDO_FUTURO }} />}
         {g.fechados.map((f, i) => (
           <rect key={`f${i}`} x={x(f.t0)} y={0} width={Math.max(1, x(f.t1) - x(f.t0))} height={A} style={{ fill: FUNDO_FECHADO }} />
         ))}
@@ -446,6 +508,45 @@ function LinhaDoRio({ l, g, ordem }: { l: LinhaDoGrafico; g: GraficoDoRio; ordem
               {l.pico.texto}
             </text>
           </motion.g>
+        )}
+        {/* a previsão: a faixa do que costuma acontecer, a linha tracejada saindo da última medida e um anel em cada medida que vem */}
+        {l.previsao && l.previsao.pontos.length > 0 && (
+          <motion.g initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.5, delay: atraso + 1 }}>
+            <path
+              d={[
+                `M${x(l.previsao.desde.t).toFixed(1)},${y(l.previsao.desde.v).toFixed(1)}`,
+                ...l.previsao.pontos.map((p) => `L${x(p.t).toFixed(1)},${y(p.ate).toFixed(1)}`),
+                ...[...l.previsao.pontos].reverse().map((p) => `L${x(p.t).toFixed(1)},${y(p.de).toFixed(1)}`),
+                "Z",
+              ].join("")}
+              style={{ fill: FAIXA_PREVISTA }}
+            />
+            <path
+              d={[l.previsao.desde, ...l.previsao.pontos].map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join("")}
+              fill="none"
+              strokeDasharray="5 4"
+              style={{ stroke: AGUA, strokeWidth: 2.5, strokeLinecap: "round" }}
+            />
+            {l.previsao.pontos.map((p) => (
+              <circle key={p.t} cx={x(p.t)} cy={y(p.v)} r={3.5} style={{ fill: "var(--color-card)", stroke: AGUA, strokeWidth: 2 }} />
+            ))}
+          </motion.g>
+        )}
+        {(l.previstas ?? []).map((p, i) =>
+          p.v > 0 ? (
+            <motion.rect
+              key={`p${p.t}`}
+              x={x(p.t) - larguraBarra / 2}
+              y={y(p.v)}
+              width={larguraBarra}
+              height={Math.max(1, A - y(p.v))}
+              rx={1.5}
+              style={{ fill: CHUVA_PREVISTA, transformBox: "fill-box", transformOrigin: "bottom" }}
+              initial={{ scaleY: reduzir ? 1 : 0 }}
+              animate={{ scaleY: 1 }}
+              transition={{ duration: 0.5, delay: atraso + 1 + i * 0.05, ease: [0.2, 0.8, 0.2, 1] }}
+            />
+          ) : null,
         )}
         {maiorBarra && maiorBarra !== ultimoValor && (
           <motion.text

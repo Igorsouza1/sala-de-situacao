@@ -98,3 +98,21 @@ describe("de madrugada", () => {
     expect(p.frase).toBe("Risco alto de turvar hoje cedo")
   })
 })
+
+describe("para onde a transparência caminha", () => {
+  it("sai da última medida e anda pela chuva de cada medida que vem: pouca chuva quase não mexe, chuva forte derruba", () => {
+    const hoje3m = formoso([...SECO.dias.slice(0, 4), dia("2026-12-03", 0, 3)])
+    const seco = previsaoDoTurvamento(hoje3m, previsao(0, 0), [estacao([])], HOJE)!.caminho!
+    expect(seco.desde).toEqual({ dia: "2026-12-03", transparencia: 3 })
+    expect(seco.pontos.map((p) => [p.dia, p.transparencia])).toEqual([["2026-12-04", 3], ["2026-12-05", 3]])
+
+    // 65 mm até amanhã cedo: a água cai para 0,56 da de hoje, com a faixa de 0,34 a 0,8
+    const forte = previsaoDoTurvamento(hoje3m, previsao(65, 0), [estacao([])], HOJE)!.caminho!
+    expect(forte.pontos[0]).toEqual({ dia: "2026-12-04", transparencia: 1.68, de: 1.02, ate: 2.4 })
+  })
+
+  it("sem medida nos últimos dias, sem linha: ela não sai de um valor velho", () => {
+    const velho = formoso([dia("2026-11-25", 0, 3), ...["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"].map((d) => dia(d, 0, null))])
+    expect(previsaoDoTurvamento(velho, previsao(0, 0), [estacao([])], HOJE)!.caminho).toBeNull()
+  })
+})

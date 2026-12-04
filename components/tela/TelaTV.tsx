@@ -29,6 +29,7 @@ import {
 import { comandoDaTecla } from "@/lib/tela/controle"
 import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia, type ClasseChuva } from "@/lib/tela/nuvens"
 import { chuva24hNaEstacao, pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
+import { previsaoDoTurvamento } from "@/lib/tela/turvamento"
 import { MapaTela, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type Marca, type NuvensMapa } from "./mapa-tela"
 import { GraficoNoMapa, LARGURA_GRAFICO, graficoDoRio } from "./grafico-do-rio"
 import { CorpoDaCena, ETAPA_MS, ICONE_CENA, type FaseChuva, type SateliteDaCena } from "./cenas"
@@ -476,6 +477,12 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   )
   const ordemDosRios = (cenas.find((c) => c.id === "rios")?.passos ?? []).flatMap((p) => (p.imovel ? [p.imovel] : []))
   const pontoDaVez = naCenaDosRios ? pontosRio.find((p) => p.id === passoAtual?.imovel) ?? null : null
+  // o Formoso tem a previsão do turvamento: a linha da transparência continua tracejada no gráfico
+  const turvamento = useMemo(
+    () => (dados && naCenaDosRios ? previsaoDoTurvamento(dados.formoso, dados.previsao, dados.clima, hoje) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dados, minuto, naCenaDosRios],
+  )
   // o rio da vez com série (o Miranda, o Formoso) tem o gráfico do mês no mapa, ao lado dele
   const comGrafico = graficoDoRio(pontoDaVez, hoje) != null
   const folga = {
@@ -559,6 +566,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
             <GraficoNoMapa
               p={pontoDaVez}
               hoje={hoje}
+              turvamento={turvamento}
               esquerda={seguro.esquerda + LARGURA_VISTA + MARGEM + 8}
               cima={seguro.y + MARGEM + 24}
               baixo={seguro.y + MARGEM * 2 + ALTURA_DOCK + 16}

@@ -33,6 +33,19 @@ export const FAIXAS: { ate: number; risco: Risco; turvas: number; medidas: numbe
   { ate: Infinity, risco: "alto", turvas: 27, medidas: 50 },
 ]
 
+/**
+ * como a transparência de uma medida anda da anterior, pela chuva anotada entre as duas (mm): quanto ela fica, em fração da de
+ * antes, na mediana (`meio`) e no quarto de baixo e no de cima das medidas da planilha (`de`, `ateFaixa`). Pouca chuva quase não
+ * mexe; de 35 mm para cima a água perde um terço ou mais. Sem chuva ela volta devagar (scripts/calibrar-turvamento.ts)
+ */
+export const PASSOS: { ate: number; meio: number; de: number; ateFaixa: number }[] = [
+  { ate: 20, meio: 1, de: 1, ateFaixa: 1.03 },
+  { ate: 35, meio: 0.94, de: 0.85, ateFaixa: 1 },
+  { ate: 60, meio: 0.6, de: 0.43, ateFaixa: 0.93 },
+  { ate: Infinity, meio: 0.56, de: 0.34, ateFaixa: 0.8 },
+]
+export const passoDaChuva = (mm: number) => PASSOS.find((p) => mm < p.ate) ?? PASSOS[PASSOS.length - 1]
+
 /** a chuva que pesa na água de um dia: `chuvas[0]` é a do próprio dia, `chuvas[1]` a do dia antes, e assim por diante */
 export function chuvaQuePesa(chuvas: (number | null | undefined)[]): number {
   return chuvas.slice(0, DIAS_QUE_CONTAM).reduce<number>((s, c, i) => s + Math.max(0, c ?? 0) * PESO_DO_DIA_ANTES ** i, 0)
@@ -59,6 +72,14 @@ export interface DiaDoTurvamento {
   chuvaAteLa: number
 }
 
+/** um ponto da linha prevista da transparência: o valor do meio e a faixa do que costuma acontecer, em metros */
+export interface PontoPrevisto {
+  dia: string
+  transparencia: number
+  de: number
+  ate: number
+}
+
 export interface PrevisaoTurvamento {
   tom: Tom
   /** a frase do card: "Risco alto de turvar amanhã" */
@@ -66,6 +87,11 @@ export interface PrevisaoTurvamento {
   /** por que: a conta da faixa, ou a água que já está turva */
   apoio: string
   dias: DiaDoTurvamento[]
+  /**
+   * para onde a transparência caminha: a última medida e as próximas, previstas pela chuva de cada uma (null sem medida nos
+   * últimos dias, para a linha não sair de um valor velho)
+   */
+  caminho: { desde: { dia: string; transparencia: number }; pontos: PontoPrevisto[] } | null
 }
 
 const ORDEM: Record<Risco, number> = { baixo: 0, medio: 1, alto: 2 }
@@ -165,7 +191,36 @@ export function previsaoDoTurvamento(
     : vezes(faixa.turvas, faixa.medidas) === "quase nunca"
       ? "Com chuva assim, a água quase nunca turvou desde 2022"
       : `Com chuva assim, a água turvou ${vezes(faixa.turvas, faixa.medidas)} desde 2022`
-  return { tom: TOM_DO_RISCO[pior.risco], frase, apoio, dias }
+
+  // o caminho: da última medida, dia a dia, cada passo pela chuva dele (a anotada; a prevista nas medidas que ainda vêm)
+  const medidas = f.dias.filter((d) => d.transparencia != null && d.data <= dia(ultima)).sort((a, b) => a.data.localeCompare(b.data))
+  const desde = medidas[medidas.length - 1]
+  let caminho: PrevisaoTurvamento["caminho"] = null
+  if (desde && desde.data >= dia(maisDias(ultima, -DIAS_SEM_MEDIDA))) {
+    const inicio = desde.transparencia!
+    const teto = Math.max(inicio, TETO_M)
+    let v = inicio, de = inicio, ate = inicio
+    const pontos: PontoPrevisto[] = []
+    const passo = (d: string, mm: number) => {
+      const p = passoDaChuva(mm)
+      v *= p.meio
+      de *= p.de
+      ate = Math.min(teto, ate * p.ateFaixa)
+      pontos.push({ dia: d, transparencia: arredonda2(v), de: arredonda2(de), ate: arredonda2(Math.max(ate, v)) })
+    }
+    for (let x = maisDias(parseDia(desde.data), 1); dia(x) <= dia(ultima); x = maisDias(x, 1)) passo(dia(x), chuvaDaMedida(dia(x)))
+    passo(dias[0].dia, ateAProxima)
+    passo(dias[1].dia, ateASeguinte)
+    caminho = { desde: { dia: desde.data, transparencia: inicio }, pontos }
+  }
+  return { tom: TOM_DO_RISCO[pior.risco], frase, apoio, dias, caminho }
 }
+
+/** quantos dias sem medida ainda deixam a linha prevista sair da última (a planilha às vezes pula um fim de semana) */
+const DIAS_SEM_MEDIDA = 3
+/** até onde a faixa de cima sobe: a água mais clara que o Formoso costuma ter no balneário */
+const TETO_M = 3.5
+const parseDia = (d: string) => new Date(`${d}T12:00:00`)
+const arredonda2 = (m: number) => Math.round(m * 100) / 100
 
 const arredonda = (mm: number) => Math.round(mm * 10) / 10
