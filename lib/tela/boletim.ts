@@ -882,13 +882,30 @@ export function nomeDaFazenda(f: FazendaDaAcao | null): string | null {
 }
 
 /**
- * as ações de uma prioridade, na ordem em que a cena passa: as vistas mais recentemente primeiro, e as do mesmo dia pelo código. As
- * de fora do município não vão para a TV (pedido: "entrou coisas de Jardim, não precisamos mostrar"): a TV é a de Bonito
+ * as ações de uma prioridade, na ordem em que a cena passa: um caminho pelo mapa (pedido: "a gente sai lá de cima, vai lá pra
+ * baixo, sobe de novo depois desce de novo, não podemos ir pro mais próximo?"). Começa pela mais ao norte e vai sempre para a mais
+ * perto das que faltam. As de fora do município não vão para a TV (pedido: "entrou coisas de Jardim, não precisamos mostrar")
  */
 export function acoesDaCena(acoes: AcaoTela[] | null | undefined, prioridade: AcaoTela["prioridade"]): AcaoTela[] {
-  return (acoes ?? [])
+  const faltam = (acoes ?? [])
     .filter((a) => a.prioridade === prioridade && !a.foraDoMunicipio)
-    .sort((a, b) => (b.observadoEm ?? "").localeCompare(a.observadoEm ?? "") || a.codigo.localeCompare(b.codigo))
+    // o desempate fixo (o código) deixa a ordem a mesma em toda volta
+    .sort((a, b) => b.ponto[1] - a.ponto[1] || a.codigo.localeCompare(b.codigo))
+  const caminho: AcaoTela[] = []
+  let aqui = faltam.shift()
+  while (aqui) {
+    caminho.push(aqui)
+    const de = aqui.ponto
+    // a distância no chão: o grau de longitude encolhe com a latitude
+    const kmLon = Math.cos((de[1] * Math.PI) / 180)
+    const longe = (a: AcaoTela) => Math.hypot((a.ponto[0] - de[0]) * kmLon, a.ponto[1] - de[1])
+    let i = -1
+    faltam.forEach((a, k) => {
+      if (i < 0 || longe(a) < longe(faltam[i])) i = k
+    })
+    aqui = i < 0 ? undefined : faltam.splice(i, 1)[0]
+  }
+  return caminho
 }
 
 /**
@@ -936,18 +953,10 @@ export function nomeDoPonto(titulo: string): string | null {
   return t.charAt(0).toUpperCase() + t.slice(1)
 }
 
-/** a coordenada para quem quer achar o lugar: graus, minutos e segundos, "21°25′51″ S, 56°30′11″ O" */
+/** a coordenada para quem quer achar o lugar, em latitude e longitude decimais (pedido): "Lat -20,98071 · Lon -56,58898" */
 export function coordenada([lon, lat]: [number, number]): string {
-  const gms = (v: number) => {
-    const a = Math.abs(v)
-    let g = Math.floor(a)
-    let m = Math.floor((a - g) * 60)
-    let s = Math.round(((a - g) * 60 - m) * 60)
-    if (s === 60) { s = 0; m++ }
-    if (m === 60) { m = 0; g++ }
-    return `${g}°${String(m).padStart(2, "0")}′${String(s).padStart(2, "0")}″`
-  }
-  return `${gms(lat)} ${lat < 0 ? "S" : "N"}, ${gms(lon)} ${lon < 0 ? "O" : "L"}`
+  const g = (v: number) => v.toLocaleString("pt-BR", { minimumFractionDigits: 5, maximumFractionDigits: 5 })
+  return `Lat ${g(lat)} · Lon ${g(lon)}`
 }
 
 /** "4 de agosto", e o ano quando não é o deste ano */

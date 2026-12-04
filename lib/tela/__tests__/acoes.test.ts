@@ -121,13 +121,15 @@ describe("as cenas das ações", () => {
     expect(depois.segundos).toBe(SEGUNDOS_PASSO.visao + SEGUNDOS_PASSO.acompanhar)
   })
 
-  it("a mais recente primeiro; no mesmo dia, pelo código", () => {
+  it("um caminho pelo mapa: começa pela mais ao norte e vai sempre para a mais perto (sem subir e descer)", () => {
+    // os lugares do levantamento: Santa Marta e Rancho Mimoso ao norte, Rio da Prata ao sul
     const lista = [
-      acoe("2026-03-18T14:08:00Z", { codigo: "MI 02" }),
-      acoe("2026-08-04T18:45:00Z", { codigo: "BJ 09" }),
-      acoe("2026-08-04T18:45:00Z", { codigo: "BJ 08" }),
+      acoe("2026-02-06T17:42:00Z", { codigo: "PR 09", ponto: [-56.502935, -21.430906] }),
+      acoe("2026-08-04T18:43:00Z", { codigo: "BJ 08", ponto: [-56.588981, -20.980711] }),
+      acoe("2026-05-19T14:24:00Z", { codigo: "RP 03", ponto: [-56.561634, -21.420117] }),
+      acoe("2026-03-18T14:35:00Z", { codigo: "MI 11", ponto: [-56.515977, -20.996826] }),
     ]
-    expect(acoesDaCena(lista, "imediata").map((a) => a.codigo)).toEqual(["BJ 08", "BJ 09", "MI 02"])
+    expect(acoesDaCena(lista, "imediata").map((a) => a.codigo)).toEqual(["BJ 08", "MI 11", "RP 03", "PR 09"])
   })
 
   it("sem ação, nenhuma das duas cenas", () => {
@@ -154,9 +156,9 @@ describe("o que não vai para a TV", () => {
 })
 
 describe("a coordenada do lugar", () => {
-  it("em graus, minutos e segundos, sul e oeste", () => {
-    expect(coordenada([-56.502935, -21.430906])).toBe("21°25′51″ S, 56°30′11″ O")
-    expect(coordenada([-56.5, -21])).toBe("21°00′00″ S, 56°30′00″ O")
+  it("em latitude e longitude decimais, com vírgula", () => {
+    expect(coordenada([-56.502935, -21.430906])).toBe("Lat -21,43091 · Lon -56,50294")
+    expect(coordenada([-56.5, -21])).toBe("Lat -21,00000 · Lon -56,50000")
   })
 })
 

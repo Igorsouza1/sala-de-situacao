@@ -2,7 +2,11 @@
 // prioritárias e as fotos. Sobe cada foto para o bucket "acoes" (tela/<regiao>/<arquivo>) e grava a linha; o mesmo código
 // importado de novo atualiza a linha e a foto, sem mexer em concluida_em (a ação feita continua fora da TV).
 //
-//   node scripts/importar-acoes-tela.mjs <pasta com acoes_prioritarias.csv e fotos/> [regiao_id=1]
+//   node scripts/importar-acoes-tela.mjs <pasta com acoes_prioritarias.csv e fotos/> [regiao_id=1] [--tirar "PR 04,MI 10"]
+//
+// --tirar: os pontos do levantamento que não são ação para o secretário (pedido: "o ponto de informação não servia de nada";
+// "podemos só tirar as barreiras, nesse momento não cabe"). Não são importados e, se já estavam na tabela, saem dela. A ação de
+// campo (monitoramento.acoes) e a foto no Storage ficam.
 //
 // Lê DATABASE_URL_PROD (ou DATABASE_URL), NEXT_PUBLIC_SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY do .env.local.
 // O CSV é o da planilha de campo: separado por ";", com as colunas prioridade, id, ponto, trilha, data_hora_MS (dd/mm/aaaa, hh:mm,
@@ -14,9 +18,14 @@ import fs from "node:fs"
 import path from "node:path"
 import pg from "pg"
 
-const [pasta, regiaoArg] = process.argv.slice(2)
+const argumentos = process.argv.slice(2)
+const iTirar = argumentos.indexOf("--tirar")
+const tirar = new Set(
+  iTirar >= 0 ? (argumentos.splice(iTirar, 2)[1] ?? "").split(",").map((c) => c.trim().toUpperCase()).filter(Boolean) : [],
+)
+const [pasta, regiaoArg] = argumentos
 if (!pasta) {
-  console.error("uso: node scripts/importar-acoes-tela.mjs <pasta> [regiao_id]")
+  console.error('uso: node scripts/importar-acoes-tela.mjs <pasta> [regiao_id] [--tirar "PR 04,MI 10"]')
   process.exit(1)
 }
 const regiaoId = Number(regiaoArg ?? 1)
@@ -107,8 +116,16 @@ const db = new pg.Client({ connectionString: banco, ssl: { rejectUnauthorized: f
 await db.connect()
 let gravadas = 0
 try {
+  if (tirar.size) {
+    const { rowCount } = await db.query(
+      "DELETE FROM monitoramento.tela_acoes WHERE regiao_id = $1 AND upper(codigo) = ANY($2::text[])",
+      [regiaoId, [...tirar]],
+    )
+    console.log(`tirados da tela: ${[...tirar].join(", ")} (${rowCount} estavam na tabela)`)
+  }
   for (const a of acoes) {
     const codigo = a.id
+    if (tirar.has(String(codigo).trim().toUpperCase())) continue
     const lat = numero(a.latitude)
     const lon = numero(a.longitude)
     if (!codigo || lat == null || lon == null) {
@@ -150,4 +167,4 @@ try {
 } finally {
   await db.end()
 }
-console.log(`${gravadas} de ${acoes.length} ações gravadas na região ${regiaoId}`)
+console.log(`${gravadas} de ${acoes.length} ações gravadas na região ${regiaoId}${tirar.size ? ` (${tirar.size} tiradas de propósito)` : ""}`)

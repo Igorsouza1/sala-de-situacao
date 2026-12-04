@@ -641,10 +641,13 @@ function FotoDaAcao({ acao, todas, hoje, esquerda, cima, baixo }: {
                 <Skeleton className="h-full w-full rounded-none" />
               )}
             </div>
-            {/* o dia da foto e onde ela foi tirada, para achar o lugar (pedido: "pode ter coordenadas em algum lugar") */}
+            {/* o nome do ponto em campo, o dia da foto e onde ela foi tirada (pedido: "pode ter coordenadas em algum lugar") */}
             <figcaption className="px-1 pb-0.5 pt-2" style={{ width: largura }}>
-              <p className="truncate text-sm font-semibold">{quando ? `Foto da equipe, ${quando}` : "Foto da equipe"}</p>
-              <p className="text-xs tabular-nums text-muted-foreground">{coordenada(acao.ponto)}</p>
+              <p className="truncate text-sm font-semibold">{acao.titulo.charAt(0).toUpperCase() + acao.titulo.slice(1)}</p>
+              <p className="text-xs text-muted-foreground">
+                {quando ? `Foto da equipe, ${quando}` : "Foto da equipe"}
+                <span className="tabular-nums"> · {coordenada(acao.ponto)}</span>
+              </p>
             </figcaption>
           </motion.figure>
         )}
