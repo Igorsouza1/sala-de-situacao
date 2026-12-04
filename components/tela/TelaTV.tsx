@@ -8,8 +8,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { TOM_COR } from "@/components/situacao/estado"
 import { CloudRain } from "lucide-react"
 import {
+  acoesDaCena,
   alertaDoMes,
   alertasPorImovel,
+  diaDaAcao,
   focosPorImovel,
   desatualizado,
   intensidadeCalor,
@@ -17,6 +19,7 @@ import {
   intensidadeChuvaHora,
   montarBoletim,
   nomeDoImovel,
+  type AcaoTela,
   type Cena,
   type CenaId,
   type DadosTela,
@@ -52,6 +55,13 @@ const ALTURA_DOCK = 34
 
 /** até onde o mapa aproxima um imóvel: o pequeno ainda aparece inteiro e grande, sem chegar ao ladrilho borrado do satélite */
 const ZOOM_IMOVEL = 15
+
+/**
+ * a foto da ação, no mapa, à esquerda do ponto (pedido: "as fotos são muito importantes"): o lado maior dela, em pixels do desenho.
+ * O mapa reserva a largura do lado maior mais o respiro, e enquadra o ponto no espaço que sobra à direita da foto
+ */
+const FOTO_LADO = 420
+const FOTO_RESPIRO = 32
 
 /** de quanto em quanto a TV busca o boletim de novo */
 const BUSCA_MS = 10 * 60_000
@@ -161,7 +171,7 @@ function useMedida(): Medida {
  * - O mapa fica em `window.__mapaTela`, para olhar pelo console.
  * A TV de verdade abre sem `?teste` e nada disso existe nela (o controle remoto não troca cena).
  */
-const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios"]
+const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios", "acoes", "acompanhar"]
 const GUARDADO_TESTE = "tela-teste"
 
 interface PedidoTeste {
@@ -235,6 +245,12 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   }, [passo, parado, tempos, idAtual, indice])
   const passoAtual: PassoCena | null = passos ? passos[Math.min(passo, passos.length - 1)] : null
 
+  // as cenas das ações: a lista da prioridade da cena, na ordem dos passos, e a ação da vez (com a foto ao lado do ponto)
+  const prioridadeDaCena: AcaoTela["prioridade"] | null = idAtual === "acoes" ? "imediata" : idAtual === "acompanhar" ? "acompanhar" : null
+  const acoesDaVolta = useMemo(() => dados?.acoes ?? [], [dados])
+  const acaoDaVez = prioridadeDaCena ? acoesDaCena(acoesDaVolta, prioridadeDaCena).find((a) => String(a.id) === passoAtual?.imovel) ?? null : null
+  const comFoto = acaoDaVez?.fotoUrl != null
+
   // o mesmo enquadramento não faz o mapa voar de novo
   const enquadrarDaVez = passoAtual?.enquadrar ?? atual?.enquadrar ?? null
   const chaveEnquadrar = enquadrarDaVez?.join(",") ?? ""
@@ -244,7 +260,8 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     top: (seguro.y + MARGEM + 24) * escala,
     right: (seguro.direita + MARGEM + 24) * escala,
     bottom: (seguro.y + MARGEM * 2 + ALTURA_DOCK + 16) * escala,
-    left: (seguro.esquerda + LARGURA_VISTA + MARGEM + 24) * escala,
+    // com a foto da ação no mapa, o espaço dela fica de fora: o ponto cai à direita da foto, não embaixo dela
+    left: (seguro.esquerda + LARGURA_VISTA + MARGEM + 24 + (comFoto ? FOTO_LADO + FOTO_RESPIRO : 0)) * escala,
   }
 
   const velho = dados ? desatualizado(dados.geradoEm, agora) : false
@@ -353,12 +370,20 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     [dados, minuto],
   )
   // os imóveis com foco e com alerta: no mapa só na cena do assunto deles, com o número que têm na lista do painel
-  const imoveisDe: AssuntoImovel | null = atual?.id === "focos" || atual?.id === "desmatamento" ? atual.id : null
+  const imoveisDe: AssuntoImovel | null = atual?.id === "focos" || atual?.id === "desmatamento" ? atual.id : prioridadeDaCena ? "acoes" : null
   const imoveisMapa = useMemo<ImovelMapa[]>(() => {
     if (!dados) return []
     const comFoco = new Set(focosPorImovel(dados.focos, dados.imoveis ?? [], hoje).imoveis.map((g) => g.imovel.cod))
     const comAlerta = new Set(alertasPorImovel(dados.alertas, dados.imoveis ?? [], hoje).imoveis.map((g) => g.imovel.cod))
-    return (dados.imoveis ?? []).map((i) => ({ id: i.cod, geometria: i.geometria, focos: comFoco.has(i.cod), desmatamento: comAlerta.has(i.cod) }))
+    // as fazendas das ações: as que já vieram com foco ou alerta ganham a marca; as outras entram com o desenho que a ação trouxe
+    const comAcao = new Map((dados.acoes ?? []).flatMap((a) => (a.fazenda ? [[a.fazenda.cod, a.fazenda] as const] : [])))
+    const lista: ImovelMapa[] = (dados.imoveis ?? []).map((i) => ({
+      id: i.cod, geometria: i.geometria, focos: comFoco.has(i.cod), desmatamento: comAlerta.has(i.cod), acoes: comAcao.has(i.cod),
+    }))
+    for (const [cod, f] of comAcao) {
+      if (!lista.some((i) => i.id === cod)) lista.push({ id: cod, geometria: f.geometria, focos: false, desmatamento: false, acoes: true })
+    }
+    return lista
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dados, minuto])
   const ordemDosImoveis = (assunto: AssuntoImovel) =>
@@ -384,7 +409,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const marcas = dados
     ? marcasDoMapa(dados, hoje, escala, modoClima, voltas, imoveisDe, passoAtual?.imovel ?? null, {
         pontos: ordemDosRios.flatMap((id) => pontosRio.filter((p) => p.id === id)), naCena: naCenaDosRios, daVez: pontoDaVez?.id ?? null,
-      })
+      }, { todas: acoesDaVolta, naCena: prioridadeDaCena, daVez: acaoDaVez?.id ?? null })
     : []
   // a chuva e as nuvens não entram na legenda: o painel da cena da chuva já traz a amostra junto do que ela explica
   const legenda = dados
@@ -411,7 +436,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           nuvens={nuvensMapa}
           imoveis={imoveisMapa}
           imoveisDe={imoveisDe}
-          imovelAtivo={imoveisDe ? passoAtual?.imovel ?? null : null}
+          imovelAtivo={imoveisDe === "acoes" ? acaoDaVez?.fazenda?.cod ?? null : imoveisDe ? passoAtual?.imovel ?? null : null}
           zoomMax={passoAtual?.imovel ? ZOOM_IMOVEL : undefined}
           rios={dados.linhasDosRios ?? []}
           rioAceso={pontoDaVez?.rio ?? null}
@@ -437,6 +462,16 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           />
           {cenas.length > 0 && <Dock cenas={cenas} indice={indice} seguro={seguro} />}
           {legenda.length > 0 && <Legenda itens={legenda} seguro={seguro} />}
+          {prioridadeDaCena && (
+            <FotoDaAcao
+              acao={acaoDaVez}
+              todas={acoesDaCena(acoesDaVolta, prioridadeDaCena)}
+              hoje={hoje}
+              esquerda={seguro.esquerda + LARGURA_VISTA + MARGEM + 8}
+              cima={seguro.y + MARGEM + 24}
+              baixo={seguro.y + MARGEM * 2 + ALTURA_DOCK + 16}
+            />
+          )}
           {teste && atual && (
             <AvisoDeTeste
               seguro={seguro}
@@ -541,6 +576,96 @@ function Painel({ seguro, regiao, cena, indice, carga, corpo, hora }: {
         <div className="ml-auto">{hora}</div>
       </footer>
     </section>
+  )
+}
+
+/**
+ * a foto da ação da vez, grande, no mapa à esquerda do ponto (o mapa reserva o espaço, ver `folga`), com o nome do lugar e o dia
+ * embaixo. Entra crescendo e sai encolhendo, em crossfade com a próxima (8.1). Enquanto carrega, o lugar dela fica reservado em
+ * cinza; sem conseguir carregar, diz isso no lugar. As fotos da cena carregam escondidas desde a visão: a da vez já está pronta
+ */
+function FotoDaAcao({ acao, todas, hoje, esquerda, cima, baixo }: {
+  acao: AcaoTela | null
+  todas: AcaoTela[]
+  hoje: Date
+  /** onde o espaço da foto começa e termina, em pixels do desenho */
+  esquerda: number
+  cima: number
+  baixo: number
+}) {
+  const reduzir = useReducedMotion()
+  // de cada foto: deitada (mais larga que alta), em pé, ou que não carregou
+  const [formato, setFormato] = useState<Record<string, "deitada" | "em-pe" | "erro">>({})
+  const marcar = (url: string, f: "deitada" | "em-pe" | "erro") => setFormato((x) => (x[url] === f ? x : { ...x, [url]: f }))
+  const url = acao?.fotoUrl ?? null
+  const f = url ? formato[url] : undefined
+  const [largura, altura] = f === "deitada" ? [FOTO_LADO, (FOTO_LADO * 3) / 4] : [(FOTO_LADO * 3) / 4, FOTO_LADO]
+  const quando = acao ? diaDaAcao(acao.observadoEm, hoje) : null
+  return (
+    <div className="absolute flex items-center" style={{ left: esquerda, top: cima, bottom: baixo, width: FOTO_LADO }}>
+      {/* as fotos da cena, escondidas: o navegador baixa todas na visão e a da vez aparece sem esperar */}
+      <div className="hidden" aria-hidden>
+        {todas.flatMap((a) =>
+          a.fotoUrl ? [
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              key={a.id}
+              src={a.fotoUrl}
+              alt=""
+              onLoad={(e) => marcar(a.fotoUrl!, e.currentTarget.naturalWidth > e.currentTarget.naturalHeight ? "deitada" : "em-pe")}
+              onError={() => marcar(a.fotoUrl!, "erro")}
+            />,
+          ] : [],
+        )}
+      </div>
+      <AnimatePresence mode="wait">
+        {acao && url && (
+          <motion.figure
+            key={acao.id}
+            initial={{ opacity: 0, scale: reduzir ? 1 : 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: reduzir ? 1 : 0.96 }}
+            transition={{ duration: 0.4, ease: [0.2, 0.8, 0.2, 1] }}
+            className="rounded-xl bg-card p-2 shadow-control"
+          >
+            <div className="overflow-hidden rounded-lg bg-muted" style={{ width: largura, height: altura }}>
+              {f === "erro" ? (
+                <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
+                  Não conseguimos carregar a foto deste lugar
+                </div>
+              ) : f ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={url} alt={acao.oQueSeVe} className="h-full w-full object-cover" />
+              ) : (
+                <Skeleton className="h-full w-full rounded-none" />
+              )}
+            </div>
+            <figcaption className="px-1 pb-0.5 pt-2" style={{ width: largura }}>
+              <p className="truncate text-sm font-semibold">{acao.titulo.charAt(0).toUpperCase() + acao.titulo.slice(1)}</p>
+              {quando && <p className="text-xs text-muted-foreground">Foto da equipe, {quando}</p>}
+            </figcaption>
+          </motion.figure>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+/**
+ * o ponto de cada ação no mapa, na cor da prioridade: todos à vista na cena deles (onde a equipe viu algo), o da vez maior, com
+ * anel branco (é para ele que a foto e o painel falam). Fora da cena encolhem e somem (8.1)
+ */
+function PontoDaAcao({ cor, visivel, daVez, escala }: { cor: string; visivel: boolean; daVez: boolean; escala: number }) {
+  const reduzir = useReducedMotion()
+  return (
+    <motion.div
+      style={{ zoom: escala }}
+      initial={false}
+      animate={visivel ? { opacity: 1, scale: daVez ? 1 : 0.6 } : { opacity: 0, scale: reduzir ? 1 : 0.3 }}
+      transition={{ duration: 0.5, ease: [0.2, 0.8, 0.2, 1] }}
+    >
+      <span className="block h-6 w-6 rounded-full shadow-control ring-[3px] ring-card" style={{ background: cor }} />
+    </motion.div>
   )
 }
 
@@ -766,11 +891,28 @@ function NomeDoImovel({ numero, nome, visivel, escala }: { numero: number; nome:
 function marcasDoMapa(
   dados: DadosTela, hoje: Date, escala: number, modo: ModoClima,
   /** os imóveis da volta de cada cena, na ordem da lista do painel */
-  voltas: Record<AssuntoImovel, string[]>, cenaDeImoveis: AssuntoImovel | null, imovelAtivo: string | null,
+  voltas: Record<"focos" | "desmatamento", string[]>, cenaDeImoveis: AssuntoImovel | null, imovelAtivo: string | null,
   /** os pontos de medição dos rios, na ordem da cena; na cena dos rios ganham número e, na vez de cada um, o nome */
   rios: { pontos: PontoDeRio[]; naCena: boolean; daVez: string | null },
+  /** as ações em aberto; os pontos da prioridade da cena aparecem, o da vez maior */
+  acoes: { todas: AcaoTela[]; naCena: AcaoTela["prioridade"] | null; daVez: number | null },
 ): Marca[] {
   const marcas: Marca[] = []
+  for (const a of acoes.todas) {
+    marcas.push({
+      id: `acao-${a.id}`,
+      ponto: a.ponto,
+      ancora: "center",
+      conteudo: (
+        <PontoDaAcao
+          cor={a.prioridade === "imediata" ? "var(--color-crit)" : "var(--color-warn)"}
+          visivel={acoes.naCena === a.prioridade}
+          daVez={acoes.daVez === a.id}
+          escala={escala}
+        />
+      ),
+    })
+  }
   rios.pontos.forEach((p, i) => {
     if (!p.ponto) return
     const daVez = rios.naCena && rios.daVez === p.id

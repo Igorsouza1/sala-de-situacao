@@ -2,10 +2,18 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import type { LucideIcon } from "lucide-react"
-import { ArrowUp, CloudRain, Flame, LayoutGrid, TreePine, Waves } from "lucide-react"
+import { ArrowUp, ClipboardCheck, CloudRain, Eye, Flame, LayoutGrid, TreePine, Waves } from "lucide-react"
 import { differenceInCalendarDays, parseISO, format } from "date-fns"
+import { ptBR } from "date-fns/locale"
 import { TOM_COR, TOM_PALAVRA, quando } from "@/components/situacao/estado"
 import {
+  acoesDaCena,
+  diaDaAcao,
+  fazendasDasAcoes,
+  nomeDaFazenda,
+  passoDaAcao,
+  SEM_IMOVEL,
+  type AcaoTela,
   chuva24h,
   chuvaDas24hNasEstacoes,
   chuvaHoraAHora,
@@ -54,6 +62,8 @@ export const ICONE_CENA: Record<CenaId, LucideIcon> = {
   focos: Flame,
   desmatamento: TreePine,
   rios: Waves,
+  acoes: ClipboardCheck,
+  acompanhar: Eye,
 }
 
 const grau = (v: number) => `${Math.round(v)}°`
@@ -1017,6 +1027,140 @@ function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; 
   )
 }
 
+// ── Ações ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** a cor de cada prioridade, a mesma do ponto no mapa: imediata em vermelho, acompanhar em âmbar */
+const COR_PRIORIDADE: Record<AcaoTela["prioridade"], string> = { imediata: "var(--color-crit)", acompanhar: "var(--color-warn)" }
+
+/**
+ * as cenas das ações para o secretário (pedido: "ações que foram realizadas e identificadas, sugerindo ao secretário próximos
+ * passos"). Na visão, quantos lugares e em que fazendas; depois um lugar de cada vez: a fazenda, o que a equipe viu, por que
+ * importa e o próximo passo, que é o que o secretário leva da tela. A foto fica no mapa, ao lado do ponto (FotoDaAcao, TelaTV)
+ */
+function CenaAcoes({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; hoje: Date; passo: number }) {
+  const prioridade: AcaoTela["prioridade"] = cena.id === "acoes" ? "imediata" : "acompanhar"
+  const lista = acoesDaCena(dados.acoes, prioridade)
+  const cor = COR_PRIORIDADE[prioridade]
+  const daVez = passo >= 1 ? lista[passo - 1] ?? null : null
+  const duracaoMs = (cena.passos?.[passo]?.segundos ?? 0) * 1000
+  const datas = lista.map((a) => a.observadoEm).filter((d): d is string => d != null).sort()
+  const mes = (iso: string) => format(new Date(iso), "MMMM", { locale: ptBR })
+  const quandoFoi = datas.length
+    ? mes(datas[0]) === mes(datas[datas.length - 1])
+      ? `Visto em campo em ${mes(datas[0])}`
+      : `Visto em campo de ${mes(datas[0])} a ${mes(datas[datas.length - 1])}`
+    : null
+  return (
+    <>
+      <Bloco titulo={cena.titulo} cor={cor} tom={cena.tom} ordem={0}>
+        {/* um traço por lugar: o de agora enche no tempo dele, os que passaram ficam cheios. Diz quanto falta sem número */}
+        <Andamento total={lista.length} atual={passo - 1} cor={cor} duracaoMs={duracaoMs} />
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={daVez?.id ?? "visao"}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.3 }}
+            className="mt-4"
+          >
+            {daVez ? <AcaoDaVez acao={daVez} hoje={hoje} /> : <Frase frase={cena.frase} apoio={quandoFoi} />}
+          </motion.div>
+        </AnimatePresence>
+      </Bloco>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div key={daVez?.id ?? "visao"} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.3 }}>
+          {daVez ? (
+            <Bloco titulo="Próximo passo" cor={cor} ordem={1}>
+              <p className="text-base font-semibold leading-snug">{passoDaAcao(daVez.proximoPasso)}</p>
+              {daVez.mitigacao && <Mitigacao acao={daVez} />}
+            </Bloco>
+          ) : (
+            <Bloco titulo="Onde" cor={cor} ordem={1}>
+              <ul className="space-y-1">
+                {fazendasDasAcoes(lista).map((f) => (
+                  <li key={f.nome} className="flex min-h-[28px] items-baseline gap-3">
+                    <span className={`min-w-0 flex-1 truncate text-sm ${f.nome === SEM_IMOVEL ? "text-muted-foreground" : "font-medium"}`}>
+                      {f.nome}
+                      {f.foraDoMunicipio && <span className="font-normal text-muted-foreground"> · fora do município</span>}
+                    </span>
+                    <span className="w-20 flex-none text-right text-xs text-muted-foreground">{f.acoes === 1 ? "1 lugar" : `${f.acoes} lugares`}</span>
+                  </li>
+                ))}
+              </ul>
+            </Bloco>
+          )}
+        </motion.div>
+      </AnimatePresence>
+    </>
+  )
+}
+
+/** o lugar da vez: a fazenda grande (é o que se procura na sala), quando foi visto e onde, o que se viu e por que importa */
+function AcaoDaVez({ acao, hoje }: { acao: AcaoTela; hoje: Date }) {
+  const fazenda = nomeDaFazenda(acao.fazenda)
+  const quando = diaDaAcao(acao.observadoEm, hoje)
+  const onde = [acao.foraDoMunicipio ? "Fora do município" : null, quando ? `visto em ${quando}` : null].filter(Boolean).join(", ")
+  return (
+    <>
+      <p className="text-2xl font-semibold leading-tight">{fazenda ?? maiusculaInicial(acao.titulo)}</p>
+      {onde && <p className="mt-1 text-xs text-muted-foreground">{maiusculaInicial(fazenda ? onde : `${onde}, fora de imóvel do CAR`)}</p>}
+      <p className="mt-4 text-[13px] font-semibold text-muted-foreground">O que a equipe viu</p>
+      <p className="mt-1 text-[15px] leading-snug">{acao.oQueSeVe}</p>
+      {acao.porQueImporta && (
+        <>
+          <p className="mt-4 text-[13px] font-semibold text-muted-foreground">Por que importa</p>
+          <p className="mt-1 text-sm leading-snug text-muted-foreground">{acao.porQueImporta}</p>
+        </>
+      )}
+    </>
+  )
+}
+
+/** o que a equipe já fez no lugar: o ponto verde quando está resolvendo, âmbar quando ficou pela metade (o estado em cor e em frase) */
+function Mitigacao({ acao }: { acao: AcaoTela }) {
+  const funcionando = acao.mitigacaoEstado === "funcionando"
+  const rotulo = acao.mitigacaoEstado == null ? "Já feito" : funcionando ? "Já feito e funcionando" : "Feito, mas incompleto"
+  return (
+    <p className="mt-3 flex items-start gap-2 text-xs leading-snug text-muted-foreground">
+      <span
+        aria-hidden
+        className="mt-[5px] h-2 w-2 flex-none rounded-full"
+        style={{ background: acao.mitigacaoEstado === "incompleta" ? TOM_COR.atencao : TOM_COR.ok }}
+      />
+      <span>
+        <span className="font-medium text-foreground">{rotulo}:</span> {acao.mitigacao}
+      </span>
+    </p>
+  )
+}
+
+/** um traço por lugar da cena: os que passaram cheios, o de agora enchendo no tempo dele, os que faltam apagados */
+function Andamento({ total, atual, cor, duracaoMs }: { total: number; atual: number; cor: string; duracaoMs: number }) {
+  const reduzir = useReducedMotion()
+  return (
+    <div aria-hidden className="mt-1 flex gap-1">
+      {Array.from({ length: total }, (_, i) => (
+        <span key={i} className="relative h-[3px] flex-1 overflow-hidden rounded-full bg-border">
+          {i < atual && <span className="absolute inset-0" style={{ background: cor }} />}
+          {i === atual && (
+            <motion.span
+              key={`${i}-${duracaoMs}`}
+              className="absolute inset-0 origin-left"
+              style={{ background: cor }}
+              initial={{ scaleX: reduzir ? 1 : 0 }}
+              animate={{ scaleX: 1 }}
+              transition={{ duration: reduzir ? 0 : duracaoMs / 1000, ease: "linear" }}
+            />
+          )}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+const maiusculaInicial = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
+
 export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "hora", passo = 0 }: { cena: Cena; dados: DadosTela; hoje: Date; satelite?: SateliteDaCena; fase?: FaseChuva; passo?: number }) {
   switch (cena.id) {
     case "abertura": return <CenaAbertura dados={dados} hoje={hoje} />
@@ -1024,5 +1168,7 @@ export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "hora",
     case "focos": return <CenaFocos cena={cena} dados={dados} hoje={hoje} passo={passo} />
     case "desmatamento": return <CenaDesmatamento cena={cena} dados={dados} hoje={hoje} passo={passo} />
     case "rios": return <CenaRios cena={cena} dados={dados} hoje={hoje} passo={passo} />
+    case "acoes":
+    case "acompanhar": return <CenaAcoes cena={cena} dados={dados} hoje={hoje} passo={passo} />
   }
 }

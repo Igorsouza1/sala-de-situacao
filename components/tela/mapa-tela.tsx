@@ -137,7 +137,7 @@ const alertasFC = (alertas: AreaMapa[]): FeatureCollection => ({
 const imoveisFC = (imoveis: ImovelMapa[]): FeatureCollection => ({
   type: "FeatureCollection",
   features: imoveis.flatMap((i) =>
-    i.geometria ? [{ type: "Feature" as const, properties: { id: i.id, focos: i.focos, desmatamento: i.desmatamento }, geometry: i.geometria }] : [],
+    i.geometria ? [{ type: "Feature" as const, properties: { id: i.id, focos: i.focos, desmatamento: i.desmatamento, acoes: i.acoes ?? false }, geometry: i.geometria }] : [],
   ),
 })
 
@@ -290,7 +290,7 @@ export interface RioMapa {
   geometria: Geometry
 }
 
-export type AssuntoImovel = "focos" | "desmatamento"
+export type AssuntoImovel = "focos" | "desmatamento" | "acoes"
 
 export interface ImovelMapa {
   id: string
@@ -299,6 +299,8 @@ export interface ImovelMapa {
   focos: boolean
   /** teve alerta de desmatamento no mês (aparece na cena do desmatamento) */
   desmatamento: boolean
+  /** tem ação em aberto para o secretário (aparece nas cenas das ações) */
+  acoes?: boolean
 }
 
 export interface NuvensMapa {
@@ -378,7 +380,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       // véu mais forte e fio grosso com sombra, que se revezam entre duas camadas (a e b) para o anterior apagar enquanto o novo
       // acende. Começam apagados
       const troca = { duration: TROCA_IMOVEIS_MS, delay: 0 }
-      for (const [assunto, cor] of [["focos", c.crit], ["desmatamento", c.warn]] as const) {
+      for (const [assunto, cor] of [["focos", c.crit], ["desmatamento", c.warn], ["acoes", c.warn]] as const) {
         const deles: maplibregl.FilterSpecification = ["==", ["get", assunto], true]
         m.addLayer({ id: `imoveis-${assunto}`, type: "fill", source: "imoveis", filter: deles, paint: { "fill-color": cor, "fill-opacity": 0, "fill-opacity-transition": troca } })
         m.addLayer({ id: `imoveis-${assunto}-fio`, type: "line", source: "imoveis", filter: deles, paint: { "line-color": c.card, "line-width": 1.2, "line-opacity": 0, "line-opacity-transition": troca } })
@@ -585,7 +587,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
   useEffect(() => {
     const m = mapa.current
     if (!m || !carregado || !pronto.current) return
-    for (const assunto of ["focos", "desmatamento"] as const) {
+    for (const assunto of ["focos", "desmatamento", "acoes"] as const) {
       m.setPaintProperty(`imoveis-${assunto}`, "fill-opacity", imoveisDe === assunto ? VEU_IMOVEL : 0)
       m.setPaintProperty(`imoveis-${assunto}-fio`, "line-opacity", imoveisDe === assunto ? 0.75 : 0)
     }
@@ -604,7 +606,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       const so: maplibregl.FilterSpecification = ["==", ["get", "id"], quer]
       for (const id of [`imovel-${entra}`, `imovel-${entra}-sombra`, `imovel-${entra}-fio`]) m.setFilter(id, so)
       // o véu aceso na cor do assunto (a camada está apagada: a cor troca sem ser vista)
-      m.setPaintProperty(`imovel-${entra}`, "fill-color", `rgb(${rgbDoToken(imoveisDe === "desmatamento" ? "--color-warn" : "--color-crit").join(", ")})`)
+      m.setPaintProperty(`imovel-${entra}`, "fill-color", `rgb(${rgbDoToken(imoveisDe === "focos" ? "--color-crit" : "--color-warn").join(", ")})`)
       acender(entra, true)
     }
     aceso.current = { camada: entra, chave }

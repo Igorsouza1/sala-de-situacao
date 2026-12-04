@@ -1,7 +1,7 @@
 import { db } from '@/db'
 import { sql } from 'drizzle-orm'
 import type { Geometry } from 'geojson'
-import type { AlertaTela, Bbox, ClasseUnidade, EstacaoClima, EstacaoTela, FocoTela, ImovelTela, NuvensTela, UnidadeTela } from '@/lib/tela/boletim'
+import type { AcaoTela, AlertaTela, Bbox, ClasseUnidade, EstacaoClima, EstacaoTela, FocoTela, ImovelTela, NuvensTela, UnidadeTela } from '@/lib/tela/boletim'
 import { DIAS_NIVEL, type LinhaDeRio, type TelemetriaRio } from '@/lib/tela/rios'
 
 // O que a tela (TV) precisa, numa leitura só. A tela mostra o MUNICÍPIO, não a região inteira: a região "Bonito e Rio da Prata"
@@ -434,4 +434,61 @@ export async function lerNuvensTela(regiaoId: number): Promise<NuvensTela | null
   const quadros = r.rows.map((q) => ({ quando: new Date(q.quando).toISOString(), url: q.url, leitura: q.leitura })).reverse()
   // os cantos da imagem mais nova (mudam só se a área da região mudar)
   return { cantos: r.rows[0].cantos, quadros }
+}
+
+/**
+ * as ações em aberto para o secretário (monitoramento.tela_acoes, migration 0023), com a fazenda onde cada uma foi vista: o menor
+ * imóvel do CAR que contém o ponto (o mesmo código pode vir em mais de uma linha, de importações repetidas; o menor também é o mais
+ * específico quando um imóvel grande engloba outro). "Fora do município" é pelo mesmo contorno que a tela desenha
+ */
+export async function lerAcoesTela(regiaoId: number): Promise<AcaoTela[]> {
+  const r = await db.execute<{
+    id: number; codigo: string; prioridade: AcaoTela['prioridade']; titulo: string; o_que_se_ve: string; por_que_importa: string | null
+    proximo_passo: string; mitigacao: string | null; mitigacao_estado: AcaoTela['mitigacaoEstado']; foto_url: string | null
+    observado_em: string | Date | null; lon: number; lat: number; fora: boolean
+    cod: string | null; nome: string | null; num_area: number | null; xmin: number | null; ymin: number | null; xmax: number | null
+    ymax: number | null; geometria: Geometry | null
+  }>(sql`
+    SELECT a.id, a.codigo, a.prioridade, a.titulo, a.o_que_se_ve, a.por_que_importa, a.proximo_passo, a.mitigacao, a.mitigacao_estado,
+      a.foto_url, a.observado_em, ST_X(a.geom) AS lon, ST_Y(a.geom) AS lat,
+      NOT coalesce(ST_Intersects(a.geom, ${areaLimpa(regiaoId)}), true) AS fora,
+      f.cod, f.nome, f.num_area, ST_XMin(f.g) AS xmin, ST_YMin(f.g) AS ymin, ST_XMax(f.g) AS xmax, ST_YMax(f.g) AS ymax,
+      ST_AsGeoJSON(ST_SimplifyPreserveTopology(f.g, 0.00005), 6)::json AS geometria
+    FROM monitoramento.tela_acoes a
+    LEFT JOIN LATERAL (
+      SELECT p.cod_imovel AS cod, NULLIF(trim(p.nome), '') AS nome, p.num_area,
+        ST_CollectionExtract(ST_MakeValid(ST_Transform(p.geom, 4674)), 3) AS g
+      FROM monitoramento.propriedades p
+      WHERE p.geom IS NOT NULL AND p.cod_imovel IS NOT NULL AND ST_Intersects(p.geom, ST_Transform(a.geom, ST_SRID(p.geom)))
+      ORDER BY p.num_area ASC NULLS LAST
+      LIMIT 1
+    ) f ON true
+    WHERE a.regiao_id = ${regiaoId} AND a.concluida_em IS NULL
+    ORDER BY a.observado_em DESC NULLS LAST, a.codigo
+  `)
+  const n = (v: number | null) => (v == null ? null : Number(v))
+  return r.rows.map((a) => ({
+    id: Number(a.id),
+    codigo: a.codigo,
+    prioridade: a.prioridade,
+    titulo: a.titulo,
+    oQueSeVe: a.o_que_se_ve,
+    porQueImporta: a.por_que_importa,
+    proximoPasso: a.proximo_passo,
+    mitigacao: a.mitigacao,
+    mitigacaoEstado: a.mitigacao_estado,
+    fotoUrl: a.foto_url,
+    observadoEm: a.observado_em == null ? null : new Date(a.observado_em).toISOString(),
+    ponto: [Number(a.lon), Number(a.lat)] as [number, number],
+    foraDoMunicipio: Boolean(a.fora),
+    fazenda: a.cod
+      ? {
+          cod: a.cod,
+          nome: a.nome,
+          areaHa: n(a.num_area),
+          bbox: [Number(a.xmin), Number(a.ymin), Number(a.xmax), Number(a.ymax)] as Bbox,
+          geometria: a.geometria,
+        }
+      : null,
+  }))
 }

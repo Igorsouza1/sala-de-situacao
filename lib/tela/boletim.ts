@@ -121,6 +121,43 @@ export interface UnidadeTela {
   geometria: Geometry
 }
 
+/** a fazenda (imóvel do CAR) onde a ação foi vista: achada pelo ponto, o menor imóvel que o contém */
+export interface FazendaDaAcao {
+  cod: string
+  /** o nome no CAR, como veio ("Fazenda Vale Do Prata em Bonito - MS"); a tela limpa com nomeDaFazenda */
+  nome: string | null
+  areaHa: number | null
+  bbox: Bbox
+  geometria: Geometry | null
+}
+
+/**
+ * uma ação para o secretário (monitoramento.tela_acoes, migration 0023): o que a equipe viu em campo, por que importa e o
+ * próximo passo sugerido, com a foto do lugar. "imediata" pede fiscalização, embargo ou notificação; "acompanhar", verificar
+ */
+export interface AcaoTela {
+  id: number
+  /** o código do ponto no levantamento ("BJ 08") */
+  codigo: string
+  prioridade: "imediata" | "acompanhar"
+  /** o nome do ponto em campo ("gado na área de reserva") */
+  titulo: string
+  oQueSeVe: string
+  porQueImporta: string | null
+  proximoPasso: string
+  /** o que a equipe já fez no lugar e se está resolvendo */
+  mitigacao: string | null
+  mitigacaoEstado: "funcionando" | "incompleta" | null
+  fotoUrl: string | null
+  /** ISO, quando a equipe viu */
+  observadoEm: string | null
+  ponto: [number, number]
+  /** o ponto cai fora do município da tela: o rio é o mesmo, o encaminhamento é com o vizinho */
+  foraDoMunicipio: boolean
+  /** null quando o ponto não cai em imóvel do CAR (no rio, num dreno) */
+  fazenda: FazendaDaAcao | null
+}
+
 export interface DadosTela {
   /** a área que a tela mostra: o município da região (Bonito), não a região inteira */
   regiao: {
@@ -153,6 +190,8 @@ export interface DadosTela {
   previsao: PrevisaoTela | null
   /** as nuvens das duas últimas horas, prontas no Supabase (tela-nuvens-sync); null sem nenhuma imagem */
   nuvens: NuvensTela | null
+  /** as ações em aberto para o secretário; vazia sem a tabela (migration 0023) ou sem ação */
+  acoes?: AcaoTela[]
   geradoEm: string
 }
 
@@ -174,7 +213,7 @@ export interface Manchete {
   frase: string
 }
 
-export type CenaId = "abertura" | "tempo" | "focos" | "desmatamento" | "rios"
+export type CenaId = "abertura" | "tempo" | "focos" | "desmatamento" | "rios" | "acoes" | "acompanhar"
 
 export interface Linha {
   tom: Tom
@@ -200,7 +239,7 @@ export interface Cena {
 }
 
 export interface PassoCena {
-  /** o que o passo aproxima: o imóvel (o código do CAR) ou o ponto do rio (PontoDeRio.id); null na visão geral */
+  /** o que o passo aproxima: o imóvel (o código do CAR), o ponto do rio (PontoDeRio.id) ou a ação (AcaoTela.id); null na visão geral */
   imovel: string | null
   enquadrar: Bbox
   segundos: number
@@ -568,7 +607,7 @@ export const DIAS_FOCOS = 30
 /** quantos imóveis a cena aproxima, um de cada vez; os outros ficam contados numa linha (a TV não passa um minuto num assunto) */
 export const MAX_IMOVEIS_CENA = 4
 /** a visão dos 30 dias e cada imóvel aproximado, em segundos (dá tempo de o mapa voar, 2,4 s, e de ler o histórico) */
-export const SEGUNDOS_PASSO = { visao: 8, imovel: 9, rio: 10 } as const
+export const SEGUNDOS_PASSO = { visao: 8, imovel: 9, rio: 10, imediata: 15, acompanhar: 10 } as const
 
 /** um número por dia, de 30 dias atrás até hoje (31 traços: a janela inclui o dia de 30 dias atrás) */
 export function focosPorDia(focos: FocoTela[], hoje: Date): number[] {
@@ -829,6 +868,99 @@ export function caixaDosPontos(pontos: [number, number][], folga = 0.04): Bbox |
   return [Math.min(...lons) - folga, Math.min(...lats) - folga, Math.max(...lons) + folga, Math.max(...lats) + folga]
 }
 
+// ── Ações ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * o nome da fazenda na tela: o do CAR sem o "em Bonito - MS" que o cadastro repete no fim; sem nome, o tamanho; fora de imóvel,
+ * null (a tela diz onde é de outro jeito)
+ */
+export function nomeDaFazenda(f: FazendaDaAcao | null): string | null {
+  if (!f) return null
+  const nome = f.nome?.replace(/\s+em\s+[^-]+-\s*[A-Z]{2}\s*$/, "").replace(/\s+/g, " ").trim()
+  if (nome) return nome
+  return f.areaHa != null && f.areaHa > 0 ? `Imóvel de ${ha(f.areaHa)}` : "Imóvel rural sem nome"
+}
+
+/** as ações de uma prioridade, na ordem em que a cena passa: as vistas mais recentemente primeiro, e as do mesmo dia pelo código */
+export function acoesDaCena(acoes: AcaoTela[] | null | undefined, prioridade: AcaoTela["prioridade"]): AcaoTela[] {
+  return (acoes ?? [])
+    .filter((a) => a.prioridade === prioridade)
+    .sort((a, b) => (b.observadoEm ?? "").localeCompare(a.observadoEm ?? "") || a.codigo.localeCompare(b.codigo))
+}
+
+/** quanto o mapa enquadra em volta da ação: uns 600 m para cada lado, o lugar e um pouco da fazenda */
+const MEIA_CAIXA_ACAO = 0.006
+/** a linha das ações que não caem em imóvel do CAR, na lista das fazendas */
+export const SEM_IMOVEL = "Fora de imóvel do CAR"
+
+/**
+ * as fazendas de uma cena de ações, com quantas ações cada uma tem, na ordem da cena (a da primeira ação vem primeiro). As ações
+ * fora de imóvel do CAR ficam juntas numa linha só, no fim
+ */
+export function fazendasDasAcoes(acoes: AcaoTela[]): { nome: string; acoes: number; foraDoMunicipio: boolean }[] {
+  const porFazenda = new Map<string, { nome: string; acoes: number; foraDoMunicipio: boolean }>()
+  let semImovel = 0
+  for (const a of acoes) {
+    if (!a.fazenda) {
+      semImovel++
+      continue
+    }
+    const atual = porFazenda.get(a.fazenda.cod)
+    if (atual) atual.acoes++
+    else porFazenda.set(a.fazenda.cod, { nome: nomeDaFazenda(a.fazenda)!, acoes: 1, foraDoMunicipio: a.foraDoMunicipio })
+  }
+  return [...porFazenda.values(), ...(semImovel ? [{ nome: SEM_IMOVEL, acoes: semImovel, foraDoMunicipio: false }] : [])]
+}
+
+/** o próximo passo como frase: sem o "Prioridade 1:" do levantamento (a cena já diz a prioridade), com maiúscula e ponto final */
+export function passoDaAcao(texto: string): string {
+  const t = texto.replace(/^\s*prioridade\s*\d+\s*:\s*/i, "").trim()
+  if (!t) return texto
+  const frase = t.charAt(0).toUpperCase() + t.slice(1)
+  return /[.!?]$/.test(frase) ? frase : `${frase}.`
+}
+
+/** "4 de agosto", e o ano quando não é o deste ano */
+export function diaDaAcao(iso: string | null, hoje: Date): string | null {
+  if (!iso) return null
+  const d = new Date(iso)
+  return format(d, d.getFullYear() === hoje.getFullYear() ? "d 'de' MMMM" : "d 'de' MMMM 'de' yyyy", { locale: ptBR })
+}
+
+/**
+ * as duas cenas das ações (pedido: "as críticas imediatas merecem mais atenção, mas as de verificar/acompanhar precisam de um a
+ * um também"): a de ação imediata e a de acompanhar, cada uma com a visão de todos os lugares e depois um lugar de cada vez, com a
+ * foto. A imediata fica mais tempo em cada lugar. Sem ação de uma prioridade, a cena dela não existe
+ */
+function cenasDasAcoes(acoes: AcaoTela[] | null | undefined): Cena[] {
+  const cenas: Cena[] = []
+  for (const prioridade of ["imediata", "acompanhar"] as const) {
+    const lista = acoesDaCena(acoes, prioridade)
+    if (!lista.length) continue
+    const visao = caixaDosPontos(lista.map((a) => a.ponto), 0.02)!
+    const passos: PassoCena[] = [
+      { imovel: null, enquadrar: visao, segundos: SEGUNDOS_PASSO.visao },
+      ...lista.map((a) => ({ imovel: String(a.id), enquadrar: caixaDoPonto(a.ponto, MEIA_CAIXA_ACAO), segundos: SEGUNDOS_PASSO[prioridade] })),
+    ]
+    const fazendas = fazendasDasAcoes(lista).filter((f) => f.nome !== SEM_IMOVEL).length
+    const emFazendas = fazendas ? ` em ${plural(fazendas, "fazenda", "fazendas")}` : ""
+    cenas.push({
+      id: prioridade === "imediata" ? "acoes" : "acompanhar",
+      titulo: prioridade === "imediata" ? "Ação imediata" : "Para acompanhar",
+      tom: prioridade === "imediata" ? "crit" : "atencao",
+      frase: prioridade === "imediata"
+        ? `${plural(lista.length, "lugar pede", "lugares pedem")} ação imediata${emFazendas}`
+        : `${plural(lista.length, "lugar para verificar", "lugares para verificar")}${emFazendas}`,
+      fonte: "Levantamento de campo",
+      linhas: [],
+      enquadrar: visao,
+      segundos: passos.reduce((s, p) => s + p.segundos, 0),
+      passos,
+    })
+  }
+  return cenas
+}
+
 // ── Boletim ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
@@ -950,14 +1082,17 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
     })
   }
 
+  cenas.push(...cenasDasAcoes(d.acoes))
+
   // ordem fixa, a mesma em toda volta (pedido: "a ordem é agora, chuva, desmatamento e focos de calor"); os rios por último.
-  // A gravidade não reordena: quem olha a TV sabe o que vem depois, e o tom já diz o que é grave
+  // A gravidade não reordena: quem olha a TV sabe o que vem depois, e o tom já diz o que é grave. As ações para o secretário
+  // fecham a volta: depois de ver o município, o que fazer
   const ordenadas = ORDEM_DAS_CENAS.flatMap((id) => cenas.filter((c) => c.id === id))
   return { manchetes, cenas: [abertura, ...ordenadas] }
 }
 
 /** a ordem das cenas depois da abertura ("agora") */
-export const ORDEM_DAS_CENAS = ["tempo", "desmatamento", "focos", "rios"] as const
+export const ORDEM_DAS_CENAS = ["tempo", "desmatamento", "focos", "rios", "acoes", "acompanhar"] as const
 
 /** até quando o dado da tela vale: passado isso, a tela diz que está desatualizada em vez de mostrar o velho como se fosse de agora */
 export const MINUTOS_VALIDADE = 60

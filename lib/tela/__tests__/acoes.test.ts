@@ -1,0 +1,140 @@
+import {
+  acoesDaCena,
+  diaDaAcao,
+  fazendasDasAcoes,
+  montarBoletim,
+  nomeDaFazenda,
+  passoDaAcao,
+  SEGUNDOS_PASSO,
+  SEM_IMOVEL,
+  type AcaoTela,
+  type DadosTela,
+  type FazendaDaAcao,
+} from "@/lib/tela/boletim"
+
+// quinta-feira, 3 de dezembro de 2026, meio-dia
+const HOJE = new Date(2026, 11, 3, 12, 0, 0)
+const BBOX: [number, number, number, number] = [-56.9, -21.4, -56.1, -20.5]
+
+const base = (acoes: AcaoTela[]): DadosTela => ({
+  regiao: { id: 1, nome: "Bonito", uf: "MS", brasaoUrl: null, bbox: BBOX, centro: [-56.5, -21], contorno: null, vizinhos: null, unidades: [] },
+  nuvens: null,
+  focos: [],
+  imoveis: [],
+  focosDesde: null,
+  desmatamentoDesde: null,
+  alertas: [],
+  estacoes: [],
+  clima: [],
+  previsao: null,
+  acoes,
+  geradoEm: HOJE.toISOString(),
+})
+
+const fazenda = (cod: string, nome: string | null, areaHa: number | null = 600): FazendaDaAcao => ({
+  cod, nome, areaHa, bbox: [-56.6, -21, -56.5, -20.9], geometria: null,
+})
+
+let id = 0
+const acao = (extra: Partial<AcaoTela> = {}): AcaoTela => ({
+  id: ++id,
+  codigo: `XX ${id}`,
+  prioridade: "imediata",
+  titulo: "área de atenção",
+  oQueSeVe: "Vegetação derrubada na borda da mata.",
+  porQueImporta: null,
+  proximoPasso: "Prioridade 1: checar ASV e CAR da área",
+  mitigacao: null,
+  mitigacaoEstado: null,
+  fotoUrl: null,
+  observadoEm: "2026-08-04T18:43:00.000Z",
+  ponto: [-56.58, -20.98],
+  foraDoMunicipio: false,
+  fazenda: fazenda("MS-1", "Fazenda Santa Marta"),
+  ...extra,
+})
+
+describe("o nome da fazenda na tela", () => {
+  it("tira o \"em Bonito - MS\" que o CAR repete no fim", () => {
+    expect(nomeDaFazenda(fazenda("a", "Fazenda Vale Do Prata em Bonito - MS"))).toBe("Fazenda Vale Do Prata")
+    expect(nomeDaFazenda(fazenda("a", "Fazenda Beira Rio em Jardim - MS"))).toBe("Fazenda Beira Rio")
+    expect(nomeDaFazenda(fazenda("a", "Fazenda Aruanã"))).toBe("Fazenda Aruanã")
+  })
+
+  it("sem nome, o tamanho; fora de imóvel, nada (a tela diz de outro jeito)", () => {
+    expect(nomeDaFazenda(fazenda("a", null, 1028.955))).toBe("Imóvel de 1.029 hectares")
+    expect(nomeDaFazenda(fazenda("a", "  ", null))).toBe("Imóvel rural sem nome")
+    expect(nomeDaFazenda(null)).toBeNull()
+  })
+})
+
+describe("o próximo passo", () => {
+  it("sem o \"Prioridade 1:\" do levantamento, com maiúscula e ponto final", () => {
+    expect(passoDaAcao("Prioridade 1: checar ASV e CAR, vistoria com a PMA, embargo da área se irregular.")).toBe(
+      "Checar ASV e CAR, vistoria com a PMA, embargo da área se irregular.",
+    )
+    expect(passoDaAcao("Comunicar Jardim e IMASUL; pedir cercamento da APP")).toBe("Comunicar Jardim e IMASUL; pedir cercamento da APP.")
+  })
+})
+
+describe("o dia em que a equipe viu", () => {
+  it("dia e mês; o ano só quando não é o deste", () => {
+    expect(diaDaAcao("2026-08-04T18:43:00.000Z", HOJE)).toBe("4 de agosto")
+    expect(diaDaAcao("2025-03-18T14:35:00.000Z", HOJE)).toBe("18 de março de 2025")
+    expect(diaDaAcao(null, HOJE)).toBeNull()
+  })
+})
+
+describe("as fazendas de uma cena", () => {
+  it("na ordem da cena, com quantos lugares cada uma; fora de imóvel numa linha só, no fim", () => {
+    const lista = [
+      acao({ fazenda: fazenda("MS-2", "Fazenda Rancho Mimoso") }),
+      acao({ fazenda: null }),
+      acao({ fazenda: fazenda("MS-2", "Fazenda Rancho Mimoso") }),
+      acao({ fazenda: fazenda("MS-3", "Fazenda Beira Rio em Jardim - MS"), foraDoMunicipio: true }),
+      acao({ fazenda: null }),
+    ]
+    expect(fazendasDasAcoes(lista)).toEqual([
+      { nome: "Fazenda Rancho Mimoso", acoes: 2, foraDoMunicipio: false },
+      { nome: "Fazenda Beira Rio", acoes: 1, foraDoMunicipio: true },
+      { nome: SEM_IMOVEL, acoes: 2, foraDoMunicipio: false },
+    ])
+  })
+})
+
+describe("as cenas das ações", () => {
+  it("uma cena por prioridade, no fim da volta: a visão e depois um lugar de cada vez, a imediata mais demorada", () => {
+    const imediatas = [acoe("2026-08-04T18:43:00Z"), acoe("2026-03-18T14:35:00Z", { fazenda: fazenda("MS-2", "Fazenda Rancho Mimoso") })]
+    const acompanhar = [acoe("2026-08-06T14:16:00Z", { prioridade: "acompanhar", fazenda: null })]
+    const b = montarBoletim(base([...imediatas, ...acompanhar]), HOJE)
+    expect(b.cenas.map((c) => c.id)).toEqual(["abertura", "tempo", "desmatamento", "focos", "acoes", "acompanhar"])
+
+    const ja = b.cenas.find((c) => c.id === "acoes")!
+    expect(ja).toMatchObject({ titulo: "Ação imediata", tom: "crit", frase: "2 lugares pedem ação imediata em 2 fazendas" })
+    expect(ja.passos!.map((p) => p.imovel)).toEqual([null, String(imediatas[0].id), String(imediatas[1].id)])
+    expect(ja.segundos).toBe(SEGUNDOS_PASSO.visao + 2 * SEGUNDOS_PASSO.imediata)
+
+    const depois = b.cenas.find((c) => c.id === "acompanhar")!
+    expect(depois).toMatchObject({ titulo: "Para acompanhar", tom: "atencao", frase: "1 lugar para verificar" })
+    expect(depois.segundos).toBe(SEGUNDOS_PASSO.visao + SEGUNDOS_PASSO.acompanhar)
+  })
+
+  it("a mais recente primeiro; no mesmo dia, pelo código", () => {
+    const lista = [
+      acoe("2026-03-18T14:08:00Z", { codigo: "MI 02" }),
+      acoe("2026-08-04T18:45:00Z", { codigo: "BJ 09" }),
+      acoe("2026-08-04T18:45:00Z", { codigo: "BJ 08" }),
+    ]
+    expect(acoesDaCena(lista, "imediata").map((a) => a.codigo)).toEqual(["BJ 08", "BJ 09", "MI 02"])
+  })
+
+  it("sem ação, nenhuma das duas cenas", () => {
+    expect(montarBoletim(base([]), HOJE).cenas.map((c) => c.id)).not.toContain("acoes")
+    const soAcompanhar = montarBoletim(base([acoe("2026-08-06T14:16:00Z", { prioridade: "acompanhar" })]), HOJE)
+    expect(soAcompanhar.cenas.map((c) => c.id)).toEqual(["abertura", "tempo", "desmatamento", "focos", "acompanhar"])
+  })
+})
+
+function acoe(observadoEm: string, extra: Partial<AcaoTela> = {}): AcaoTela {
+  return acao({ observadoEm, ...extra })
+}

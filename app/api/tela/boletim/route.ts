@@ -1,8 +1,8 @@
 import { apiError, apiSuccess } from '@/lib/api/responses'
 import { resolveEnvironmentalReadScope } from '@/lib/api/environmental-read-scope'
-import { lerAlertasTela, lerAreaTela, lerClimaTela, lerEstacoesTela, lerFocosTela, lerImoveisTela, lerLinhasDosRios, lerNuvensTela, lerRiosTela, lerUnidadesTela, lerVizinhosTela } from '@/lib/repositories/telaRepository'
+import { lerAcoesTela, lerAlertasTela, lerAreaTela, lerClimaTela, lerEstacoesTela, lerFocosTela, lerImoveisTela, lerLinhasDosRios, lerNuvensTela, lerRiosTela, lerUnidadesTela, lerVizinhosTela } from '@/lib/repositories/telaRepository'
 import { buscarPrevisao } from '@/lib/tela/previsao'
-import { alertaDoMes, type DadosTela, EstacaoClima, NuvensTela, PrevisaoTela, UnidadeTela } from '@/lib/tela/boletim'
+import { type AcaoTela, alertaDoMes, type DadosTela, EstacaoClima, NuvensTela, PrevisaoTela, UnidadeTela } from '@/lib/tela/boletim'
 import type { LinhaDeRio, TelemetriaRio } from '@/lib/tela/rios'
 
 // GET /api/tela/boletim?regiao_id=N — tudo o que a tela (TV) mostra, numa resposta só: só a área do município da região. A TV monta as frases e as cenas
@@ -20,7 +20,7 @@ export async function GET(request: Request) {
     const regiao = await lerAreaTela(regiaoId)
     if (!regiao) return apiError('Região não encontrada.', 404)
 
-    let [focos, imoveis, alertas, estacoes, previsao, clima, nuvens, vizinhos, unidades, rios, linhasDosRios] = await Promise.all([
+    let [focos, imoveis, alertas, estacoes, previsao, clima, nuvens, vizinhos, unidades, rios, linhasDosRios, acoes] = await Promise.all([
       lerFocosTela(regiaoId),
       // os imóveis completam as cenas dos focos e do desmatamento: com erro, elas mostram o que aconteceu sem eles e o resto vai
       lerImoveisTela(regiaoId).catch((error): { imoveis: []; focosDesde: null; desmatamentoDesde: null } => {
@@ -62,6 +62,11 @@ export async function GET(request: Request) {
         console.error('Linhas dos rios indisponíveis:', error)
         return []
       }),
+      // as ações para o secretário têm as cenas delas: sem a tabela (migration 0023) ou com erro, a volta fica sem elas e o resto vai
+      lerAcoesTela(regiaoId).catch((error): AcaoTela[] => {
+        console.error('Ações da tela indisponíveis:', error)
+        return []
+      }),
     ])
 
     // Só fora de produção (pedido: "em ambiente de teste coloca um aí só pra ver, que não funcione em produção"): sem alerta de
@@ -91,6 +96,7 @@ export async function GET(request: Request) {
       clima,
       previsao,
       nuvens,
+      acoes,
       geradoEm: new Date().toISOString(),
     }
     return apiSuccess(dados)
