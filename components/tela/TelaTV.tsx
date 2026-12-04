@@ -315,6 +315,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           zoomMax={passoAtual?.imovel ? ZOOM_IMOVEL : undefined}
           rios={dados.linhasDosRios ?? []}
           rioAceso={pontoDaVez?.rio ?? null}
+          umNomePorRio={naCenaDosRios}
           escala={escala}
           focosVisiveis={atual?.id === "focos"}
           alertasVisiveis={atual?.id === "desmatamento"}

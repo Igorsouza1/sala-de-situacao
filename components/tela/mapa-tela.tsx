@@ -194,6 +194,20 @@ const nomesDosRiosFC = (rios: RioMapa[]): FeatureCollection => ({
   }),
 })
 
+/**
+ * um nome para cada rio, para a cena dos rios (pedido: "na hora dos rios, 1 nome de rio para cada rio que temos"): dos lugares do
+ * nome de cada rio, o do meio do comprimento dele. Escolher o mais perto do meio do município juntava os nomes na cidade, embaixo
+ * dos círculos das estações de tempo (o Formoso sumia); pelo meio de cada rio, os nomes se espalham pela rede
+ */
+const umNomePorRioFC = (rios: RioMapa[]): FeatureCollection => {
+  const porRio = new Map<string, FeatureCollection["features"]>()
+  for (const f of nomesDosRiosFC(rios).features) {
+    const nome = String(f.properties?.nome)
+    porRio.set(nome, [...(porRio.get(nome) ?? []), f])
+  }
+  return { type: "FeatureCollection", features: [...porRio.values()].map((lugares) => lugares[Math.floor(lugares.length / 2)]) }
+}
+
 const riosFC = (rios: RioMapa[]): FeatureCollection => ({
   type: "FeatureCollection",
   features: rios.map((r) => ({ type: "Feature", properties: { nome: r.nome }, geometry: r.geometria })),
@@ -229,6 +243,8 @@ export interface MapaTelaProps {
   /** os rios principais: sempre à vista, finos; o da vez na cena dos rios (`rioAceso`) acende */
   rios?: RioMapa[]
   rioAceso?: string | null
+  /** a cena dos rios: um nome para cada rio, mesmo de longe, no lugar dos nomes que só aparecem de perto */
+  umNomePorRio?: boolean
   /** quanto a TV amplia o desenho: o tamanho do nome dos rios acompanha as etiquetas, que são ampliadas pelo mesmo tanto */
   escala?: number
   /** os focos e o desmatamento só aparecem na vez deles (pedido): fora da cena, apagam devagar */
@@ -259,7 +275,7 @@ export interface NuvensMapa {
   visivel: boolean
 }
 
-export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, escala = 1, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
+export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, umNomePorRio = false, escala = 1, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
@@ -283,6 +299,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     fonte("imoveis")?.setData(imoveisFC(d.imoveis))
     fonte("rios")?.setData(riosFC(d.rios))
     fonte("rios-rotulo")?.setData(nomesDosRiosFC(d.rios))
+    fonte("rios-rotulo-um")?.setData(umNomePorRioFC(d.rios))
   }
 
   useEffect(() => {
@@ -301,7 +318,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     mapa.current = m
     m.on("load", () => {
       const c = cores()
-      for (const id of ["unidades", "vizinhos", "imoveis", "rios", "rios-rotulo", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
+      for (const id of ["unidades", "vizinhos", "imoveis", "rios", "rios-rotulo", "rios-rotulo-um", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
       // as unidades de conservação: fundo, embaixo de tudo, como se fossem do próprio mapa. Um tom por tipo: o parque na floresta,
       // os monumentos (a gruta e o rio) na água, as reservas particulares no verde mineral. Um fio branco bem fino em volta separa
       // a área do satélite e deixa ver as pequenas. Dizem onde a terra é protegida sem competir com o fogo e o desmatamento
@@ -377,6 +394,31 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
           "text-opacity-transition": { duration: TROCA_NOME_RIO_MS, delay: 0 },
         },
       })
+      // na cena dos rios: um nome para cada rio, mesmo de longe (umNomePorRioFC); a mesma letra, apagada fora da cena
+      m.addLayer({
+        id: "rios-nome-um",
+        type: "symbol",
+        source: "rios-rotulo-um",
+        layout: {
+          "text-field": ["get", "nome"],
+          "text-rotate": ["get", "giro"],
+          "text-rotation-alignment": "map",
+          // ao lado da linha, não em cima dela: o rio continua à vista
+          "text-offset": [0, -0.8],
+          "text-font": ["Open Sans Semibold"],
+          "text-size": TAMANHO_NOME_RIO,
+          "text-letter-spacing": 0.04,
+          "text-padding": 4,
+        },
+        paint: {
+          "text-color": c.card,
+          "text-halo-color": c.foreground,
+          "text-halo-width": 1,
+          "text-halo-blur": 0.8,
+          "text-opacity": 0,
+          "text-opacity-transition": { duration: TROCA_NOME_RIO_MS, delay: 0 },
+        },
+      })
       // o alerta de desmatamento dos últimos 30 dias (a tela só recebe esses), cheio e com borda
       // os dois só aparecem na vez deles (focosVisiveis, alertasVisiveis): começam apagados e o efeito acende
       const vez = { duration: TROCA_IMOVEIS_MS, delay: 0 }
@@ -435,15 +477,18 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     m.setPaintProperty("rio-aceso", "line-opacity", aceso ? 1 : 0)
   }, [carregado, rioAceso])
 
-  // os nomes dos rios: aparecem conforme o mapa aproxima (acendem durante o voo) e somem quando ele se afasta; discretos. Na cena
-  // dos rios, o rio da vez fica com o nome um pouco mais forte
+  // os nomes dos rios. Fora da cena dos rios: aparecem conforme o mapa aproxima (acendem durante o voo) e somem quando ele se
+  // afasta; discretos. Na cena dos rios: um nome para cada rio, mesmo de longe, e os de perto apagam (um nome só por rio); o rio da
+  // vez fica com o nome um pouco mais forte. A troca entre os dois é cruzada, devagar
   useEffect(() => {
     const m = mapa.current
-    if (!m || !carregado || !pronto.current || !m.getLayer("rios-nome")) return
+    if (!m || !carregado || !pronto.current || !m.getLayer("rios-nome") || !m.getLayer("rios-nome-um")) return
     m.setLayoutProperty("rios-nome", "text-size", TAMANHO_NOME_RIO * escala)
-    const perto: maplibregl.ExpressionSpecification | number = rioAceso ? ["case", ["==", ["get", "nome"], rioAceso], 0.95, 0.7] : 0.8
-    m.setPaintProperty("rios-nome", "text-opacity", ["interpolate", ["linear"], ["zoom"], ZOOM_NOME_RIO.de, 0, ZOOM_NOME_RIO.ate, perto])
-  }, [carregado, rioAceso, escala])
+    m.setLayoutProperty("rios-nome-um", "text-size", TAMANHO_NOME_RIO * escala)
+    const forca: maplibregl.ExpressionSpecification | number = rioAceso ? ["case", ["==", ["get", "nome"], rioAceso], 0.95, 0.7] : 0.8
+    m.setPaintProperty("rios-nome", "text-opacity", umNomePorRio ? 0 : ["interpolate", ["linear"], ["zoom"], ZOOM_NOME_RIO.de, 0, ZOOM_NOME_RIO.ate, forca])
+    m.setPaintProperty("rios-nome-um", "text-opacity", umNomePorRio ? forca : 0)
+  }, [carregado, rioAceso, umNomePorRio, escala])
 
   // os focos e o desmatamento acendem na vez deles e apagam fora dela
   useEffect(() => {
