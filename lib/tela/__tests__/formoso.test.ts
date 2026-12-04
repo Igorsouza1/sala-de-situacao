@@ -1,4 +1,5 @@
 import {
+  chuva24hNaEstacao,
   chuvaPorDiaNaEstacao,
   diasDoGrafico,
   diasFechados,
@@ -111,5 +112,15 @@ describe("a chuva na estação da ANA", () => {
     expect(s.find((d) => d.dia === "2026-11-25")?.valor).toBeCloseTo(59.8)
     expect(s.find((d) => d.dia === "2026-11-26")?.valor).toBe(0)
     expect(s.find((d) => d.dia === "2026-11-27")?.valor).toBeNull()
+  })
+
+  it("as últimas 24 horas para o círculo da cena da chuva; estação parada há mais de 3 horas não mostra medida", () => {
+    const hora = (iso: string, chuva: number | null) => ({ quando: iso, cm: 500, vazao: null, chuva })
+    const t = (leituras: ReturnType<typeof hora>[]): TelemetriaRio => ({ estacao: "66900000", nome: "Rio Miranda", onde: "Estrada MT-738", ponto: [-56.09, -20.76], leituras })
+    // a leitura de anteontem fica de fora; a de hora sem chuva mandada não conta
+    expect(chuva24hNaEstacao(t([hora("2026-12-02T10:00:00Z", 30), hora("2026-12-03T04:00:00Z", 12.5), hora("2026-12-03T20:00:00Z", 0.4), hora("2026-12-03T21:00:00Z", null)]), HOJE)).toBeCloseTo(12.9)
+    expect(chuva24hNaEstacao(t([hora("2026-12-03T21:00:00Z", 0)]), HOJE)).toBe(0)
+    expect(chuva24hNaEstacao(t([hora("2026-12-03T17:00:00Z", 5)]), HOJE)).toBeNull()
+    expect(chuva24hNaEstacao(t([hora("2026-12-03T21:00:00Z", null)]), HOJE)).toBeNull()
   })
 })

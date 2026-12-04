@@ -28,7 +28,7 @@ import {
 } from "@/lib/tela/boletim"
 import { comandoDaTecla } from "@/lib/tela/controle"
 import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia, type ClasseChuva } from "@/lib/tela/nuvens"
-import { pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
+import { chuva24hNaEstacao, pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
 import { MapaTela, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type Marca, type NuvensMapa } from "./mapa-tela"
 import { GraficoNoMapa, LARGURA_GRAFICO, graficoDoRio } from "./grafico-do-rio"
 import { CorpoDaCena, ETAPA_MS, ICONE_CENA, type FaseChuva, type SateliteDaCena } from "./cenas"
@@ -1048,11 +1048,18 @@ function marcasDoMapa(
       ancora: "center",
       conteudo: <NumeroDoImovel numero={i + 1} visivel={rios.naCena && !daVez} escala={escala} />,
     })
+    // na vez dele, o lugar exato da medida: um ponto da cor da água embaixo do nome (pedido: "mostrar onde é o ponto de coleta")
+    marcas.push({
+      id: `rio-ponto-${p.id}`,
+      ponto: p.ponto,
+      ancora: "center",
+      conteudo: <PontoDaAcao cor="var(--color-water)" visivel={daVez} daVez={false} escala={escala} />,
+    })
     marcas.push({
       id: `rio-nome-${p.id}`,
       ponto: p.ponto,
       ancora: "bottom",
-      deslocar: [0, -10],
+      deslocar: [0, -14],
       conteudo: <NomeDoImovel numero={i + 1} nome={`${p.titulo}: ${p.estado.resumo.toLowerCase()}`} visivel={daVez} escala={escala} />,
     })
   })
@@ -1085,6 +1092,22 @@ function marcasDoMapa(
       // o círculo é a estação: o meio dele fica em cima do lugar dela
       ancora: "center",
       conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={acoes.naCena == null && !rios.naCena} />,
+    })
+  }
+  // a estação da ANA no Miranda também tem pluviômetro: na cena da chuva ela entra com as do tempo (pedido), só com a chuva
+  // (ela não mede temperatura, então nas outras cenas não aparece)
+  for (const t of dados.rios ?? []) {
+    const chuva24h = chuva24hNaEstacao(t, hoje)
+    if (chuva24h == null) continue
+    const estacao: EstacaoClima = {
+      id: `ana-${t.estacao}`, ponto: t.ponto, temperatura: null, tMax24h: null, tMin24h: null, chuva24h, chuvaAgora: null,
+      ventoDe: null, ventoKmh: null, leituraEm: t.leituras[t.leituras.length - 1].quando,
+    }
+    marcas.push({
+      id: `clima-${estacao.id}`,
+      ponto: t.ponto,
+      ancora: "center",
+      conteudo: <CirculoClima estacao={estacao} modo={modo} escala={escala} visivel={modo === "chuva" && acoes.naCena == null && !rios.naCena} />,
     })
   }
   const chuva = dados.previsao?.chuva24h

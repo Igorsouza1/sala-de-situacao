@@ -273,6 +273,19 @@ export function chuvaPorDiaNaEstacao(t: TelemetriaRio, hoje: Date): ValorDoDia[]
   return diasDoGrafico(hoje).map((dia) => ({ dia, valor: soma.has(dia) ? soma.get(dia)! : null }))
 }
 
+/**
+ * a chuva das últimas 24 horas na estação da ANA, para o círculo dela na cena da chuva, junto das estações do tempo. Null quando a
+ * estação está parada (a última chuva mandada tem mais de 3 horas) ou não mandou chuva no dia: o círculo não mostra medida velha
+ */
+export function chuva24hNaEstacao(t: TelemetriaRio, hoje: Date): number | null {
+  const agora = hoje.getTime()
+  const doDia = t.leituras.filter((l) => l.chuva != null && Number.isFinite(l.chuva) && agora - new Date(l.quando).getTime() < 24 * 3_600_000)
+  if (doDia.length === 0) return null
+  const ultima = Math.max(...doDia.map((l) => new Date(l.quando).getTime()))
+  if (agora - ultima > 3 * 3_600_000) return null
+  return doDia.reduce((a, l) => a + Math.max(0, l.chuva!), 0)
+}
+
 /** uma medida do Formoso em cada dia do gráfico */
 export function serieDoFormoso(f: FormosoTela, hoje: Date, campo: "transparencia" | "nivel" | "chuva"): ValorDoDia[] {
   const porDia = new Map(f.dias.map((d) => [d.data, d[campo]]))

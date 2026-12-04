@@ -69,6 +69,8 @@ interface GraficoDoRio {
   fonte: string
   /** a hora da tela: a leitura de há pouco é "Agora" */
   agora: number
+  /** onde fica o ponto de coleta, escrito ao lado da fonte: "20,7619° S, 56,0911° O" */
+  coordenadas: string | null
 }
 
 const noMeioDoDia = (dia: string) => parseISO(`${dia}T12:00:00`).getTime()
@@ -90,6 +92,13 @@ function faixasPorMes(dias: string[], normal: (dia: string) => FaixaNormal | nul
     else if (n) out.push({ t0, t1: t0 + DIA_MS, de: n.p10, ate: n.p90 })
   }
   return out
+}
+
+/** o ponto de coleta em graus, como o GPS e o Google Maps aceitam: "20,7619° S, 56,0911° O" */
+const coordenadas = (ponto: [number, number] | null) => {
+  if (!ponto) return null
+  const g = (v: number) => Math.abs(v).toLocaleString("pt-BR", { minimumFractionDigits: 4, maximumFractionDigits: 4 })
+  return `${g(ponto[1])}° ${ponto[1] < 0 ? "S" : "N"}, ${g(ponto[0])}° ${ponto[0] < 0 ? "O" : "L"}`
 }
 
 const pontosDoDia = (s: ValorDoDia[]): Ponto[] => s.flatMap((d) => (d.valor == null ? [] : [{ t: noMeioDoDia(d.dia), v: d.valor }]))
@@ -131,7 +140,7 @@ function graficoDoMiranda(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
   if (temChuva) {
     linhas.push({ rotulo: "Chuva na estação, em milímetros: uma coluna por dia", resumo: `${mm(somaDoPeriodo(chuva))} no período`, tipo: "barras", pontos: pontosDoDia(chuva), altura: 90, texto: mm, fator: 1, unidade: "mm", buraco: DIA_MS })
   }
-  return { titulo: `${p.titulo} ${periodo(dias)}`, linhas, inicio, fim: comecoDoDia(dias[dias.length - 1]) + DIA_MS, fechados: [], fonte: `Medido pela ANA na ${p.onde}, de 15 em 15 minutos`, agora: hoje.getTime() }
+  return { titulo: `${p.titulo} ${periodo(dias)}`, linhas, inicio, fim: comecoDoDia(dias[dias.length - 1]) + DIA_MS, fechados: [], fonte: `Medido pela ANA na ${p.onde}, de 15 em 15 minutos`, agora: hoje.getTime(), coordenadas: coordenadas(p.ponto) }
 }
 
 /** o Rio Formoso pela planilha do balneário: a transparência e a régua com o normal do mês, e a chuva do pluviômetro */
@@ -168,6 +177,7 @@ function graficoDoFormoso(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
     fechados: diasFechados(f, hoje).map((x) => ({ t0: comecoDoDia(x.de), t1: comecoDoDia(x.ate) + DIA_MS, como: x.como })),
     fonte: "Anotado todo dia pela equipe do Balneário Municipal",
     agora: hoje.getTime(),
+    coordenadas: coordenadas(p.ponto),
   }
 }
 
@@ -230,7 +240,10 @@ export function GraficoNoMapa({ p, hoje, esquerda, cima, baixo }: { p: PontoDeRi
                 </span>
               )}
             </div>
-            <p className="mt-3 text-[11px] leading-none text-muted-foreground">{g.fonte}</p>
+            <p className="mt-3 text-[11px] leading-none text-muted-foreground">
+              {g.fonte}
+              {g.coordenadas && <> · ponto de coleta em {g.coordenadas}</>}
+            </p>
           </motion.figure>
         )}
       </AnimatePresence>
