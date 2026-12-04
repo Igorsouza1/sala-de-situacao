@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { format, parseISO } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import { TOM_COR } from "@/components/situacao/estado"
+import { NOME_DO_RISCO, TOM_DO_RISCO, type PrevisaoTurvamento } from "@/lib/tela/turvamento"
 import {
   DIAS_GRAFICO,
   chuvaPorDiaNaEstacao,
@@ -187,14 +188,53 @@ export function graficoDoRio(p: PontoDeRio | null, hoje: Date): GraficoDoRio | n
   return p.telemetria ? graficoDoMiranda(p, hoje) : p.formoso ? graficoDoFormoso(p, hoje) : null
 }
 
-/** o que fica na barra da esquerda, embaixo da frase: o balneário, quando fechou ou reabriu há pouco */
-export function PainelDoRio({ p }: { p: PontoDeRio }) {
-  if (!p.balneario) return null
+/**
+ * o que fica na barra da esquerda, embaixo da frase: o balneário, quando fechou ou reabriu há pouco, e no Formoso a previsão do
+ * turvamento (lib/tela/turvamento.ts)
+ */
+export function PainelDoRio({ p, turvamento = null }: { p: PontoDeRio; turvamento?: PrevisaoTurvamento | null }) {
+  if (!p.balneario && !turvamento) return null
   return (
-    <p className="flex items-center gap-2 pt-3 text-sm font-medium">
-      <span aria-hidden className="h-2 w-2 flex-none rounded-full" style={{ background: TOM_COR[p.balneario.tom] }} />
-      {p.balneario.frase}
-    </p>
+    <div className="pt-3">
+      {p.balneario && (
+        <p className="flex items-center gap-2 text-sm font-medium">
+          <span aria-hidden className="h-2 w-2 flex-none rounded-full" style={{ background: TOM_COR[p.balneario.tom] }} />
+          {p.balneario.frase}
+        </p>
+      )}
+      {turvamento && <PrevisaoDoTurvamento t={turvamento} />}
+    </div>
+  )
+}
+
+/**
+ * vai turvar? A frase com a cor do risco, os dois próximos dias lado a lado (o risco e a chuva até lá) e a conta de onde o risco
+ * vem. É risco, não medida: a frase diz "pode", e o apoio diz quantas vezes turvou com chuva assim
+ */
+function PrevisaoDoTurvamento({ t }: { t: PrevisaoTurvamento }) {
+  return (
+    <div className="mt-5">
+      <p className="text-[13px] font-semibold text-muted-foreground">Vai turvar?</p>
+      <p className="mt-1 flex items-center gap-2 text-base font-semibold leading-snug">
+        <span aria-hidden className="h-2 w-2 flex-none rounded-full" style={{ background: TOM_COR[t.tom] }} />
+        {t.frase}
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-4">
+        {t.dias.map((d) => (
+          <div key={d.dia}>
+            <p className="text-xs leading-none text-muted-foreground">{d.rotulo}</p>
+            <p className="mt-1.5 flex items-center gap-1.5 text-sm font-medium leading-none">
+              <span aria-hidden className="h-1.5 w-1.5 flex-none rounded-full" style={{ background: TOM_COR[TOM_DO_RISCO[d.risco]] }} />
+              {NOME_DO_RISCO[d.risco]}
+            </p>
+            <p className="mt-1.5 text-xs leading-none text-muted-foreground">
+              {d.chuvaAteLa < 0.5 ? "Sem chuva até lá" : `${mm(d.chuvaAteLa)} de chuva até lá`}
+            </p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-3 text-xs leading-snug text-muted-foreground">{t.apoio}</p>
+    </div>
   )
 }
 

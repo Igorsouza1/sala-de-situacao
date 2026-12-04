@@ -48,6 +48,7 @@ import {
 import type { ClasseChuva } from "@/lib/tela/nuvens"
 import { pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
 import { PainelDoRio } from "./grafico-do-rio"
+import { previsaoDoTurvamento } from "@/lib/tela/turvamento"
 import { corDoClima } from "./cor-clima"
 
 // As cenas da tela como um boletim de TV, não como um painel de controle (pedido: "a sidebar está com cara de IA, pesada, confusa,
@@ -769,6 +770,8 @@ function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; 
   const daVez = [...idsDosPassos.flatMap((id) => recentes.filter((p) => p.id === id)), ...recentes.filter((p) => !idsDosPassos.includes(p.id))]
   // o ponto sem medida de agora não ocupa uma linha dizendo "Sem coleta": uma nota embaixo diz desde quando
   const parados = pontos.filter((p) => !p.estado.recente)
+  // o Formoso tem a previsão do turvamento no balneário (a planilha de lá é a régua dela)
+  const turvamento = previsaoDoTurvamento(dados.formoso, dados.previsao, dados.clima, hoje)
   return (
     <Bloco titulo="Rios agora" cor={COR.agua} tom={cena.tom} ordem={0}>
       <div className="space-y-3">
@@ -785,13 +788,20 @@ function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; 
               duracaoMs={(cena.passos?.[indice + 1]?.segundos ?? 0) * 1000}
               frase={p.estado.frase}
               apoio={p.estado.apoio}
-              detalhe={<PainelDoRio p={p} />}
+              detalhe={<PainelDoRio p={p} turvamento={p.formoso ? turvamento : null} />}
               // na visão, cada rio diz como está numa linha (e o balneário, quando fechou ou reabriu)
               fechado={
                 passo === 0 ? (
                   <>
                     <p className="text-sm leading-snug">{p.estado.frase}</p>
                     {p.balneario && <p className="mt-0.5 text-xs text-muted-foreground">{p.balneario.frase}</p>}
+                    {/* a previsão só aparece na visão quando há risco: "não deve turvar" fica para a vez do rio */}
+                    {p.formoso && turvamento && turvamento.tom !== "ok" && (
+                      <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium">
+                        <span aria-hidden className="h-1.5 w-1.5 flex-none rounded-full" style={{ background: TOM_COR[turvamento.tom] }} />
+                        {turvamento.frase}
+                      </p>
+                    )}
                   </>
                 ) : null
               }
