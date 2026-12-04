@@ -50,9 +50,16 @@ function estiloDoSatelite(d: number): maplibregl.StyleSpecification {
  * servidor de demonstração do MapLibre. Só os nomes dos rios usam; sem conexão com ele, os nomes não aparecem e o resto continua
  */
 const GLIFOS = "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf"
-/** o nome do rio na tela, em pixels do desenho (a TV amplia junto com o resto: `escala`) */
-const TAMANHO_NOME_RIO = 12
-/** o nome entra e sai devagar, como o resto da cena (8.1): nada brota */
+/** o nome do rio na tela, em pixels do desenho (a TV amplia junto com o resto: `escala`): pequeno, é só para identificar */
+const TAMANHO_NOME_RIO = 11
+/**
+ * a partir de que aproximação o nome aparece (pedido: "é só pra identificação, quando der um zoom; o foco está no encontro de 2
+ * rios, quais rios?"). Na visão do município não aparece (lá os rios são o fundo); quando o mapa aproxima um imóvel, um ponto de
+ * coleta ou um alerta, em qualquer cena, ele acende junto com o voo, devagar, sem um gatilho próprio. A TV da sala mede a tela em
+ * pixels maiores (960 x 540) e vê o município inteiro perto do zoom 8; aqui, perto do 9,5
+ */
+const ZOOM_NOME_RIO = { de: 10, ate: 10.8 }
+/** a troca do rio da vez (o nome dele fica um pouco mais forte), devagar como o resto (8.1) */
 const TROCA_NOME_RIO_MS = 900
 
 /** o véu das unidades de conservação: o bastante para tingir o satélite, pouco para não virar assunto */
@@ -134,8 +141,11 @@ const imoveisFC = (imoveis: ImovelMapa[]): FeatureCollection => ({
   ),
 })
 
-/** de quanto em quanto o nome se repete ao longo do rio: quem olha qualquer trecho acha um; os que se encostam, o mapa esconde */
-const ESPACO_NOME_RIO_KM = 10
+/**
+ * de quanto em quanto há um lugar para o nome ao longo do rio: perto, para que de perto (um imóvel, um foco) sempre caia um na
+ * vista; de longe os lugares se encostam e o mapa esconde a maioria (a folga de cada nome, `text-padding`), sobram poucos
+ */
+const ESPACO_NOME_RIO_KM = 3
 /** o rumo do nome é o do rio de 1,5 km antes a 1,5 km depois: as voltas pequenas não entortam o texto */
 const RUMO_NOME_RIO_KM = 1.5
 
@@ -219,12 +229,7 @@ export interface MapaTelaProps {
   /** os rios principais: sempre à vista, finos; o da vez na cena dos rios (`rioAceso`) acende */
   rios?: RioMapa[]
   rioAceso?: string | null
-  /**
-   * os nomes dos rios escritos ao longo da linha, pequenos (pedido: "essas letras pequenas acompanhando o contorno, nos rios na
-   * hora que damos zoom: fica mais claro qual rio, melhora a localização de quem olha"): só na cena dos rios, quando o mapa aproxima
-   */
-  nomesDosRios?: boolean
-  /** quanto a TV amplia o desenho: o tamanho do nome acompanha as etiquetas, que são ampliadas pelo mesmo tanto */
+  /** quanto a TV amplia o desenho: o tamanho do nome dos rios acompanha as etiquetas, que são ampliadas pelo mesmo tanto */
   escala?: number
   /** os focos e o desmatamento só aparecem na vez deles (pedido): fora da cena, apagam devagar */
   focosVisiveis?: boolean
@@ -254,7 +259,7 @@ export interface NuvensMapa {
   visivel: boolean
 }
 
-export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, nomesDosRios = false, escala = 1, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
+export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, escala = 1, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
@@ -346,7 +351,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       m.addLayer({ id: "contorno-sombra", type: "line", source: "contorno", paint: { "line-color": c.foreground, "line-width": 7, "line-opacity": 0.35, "line-blur": 3 } })
       m.addLayer({ id: "contorno", type: "line", source: "contorno", paint: { "line-color": c.card, "line-width": 2.5 } })
       // o nome de cada rio ao lado da linha, no rumo dela, como nos mapas de referência: letra pequena, branca, com um halo escuro
-      // que a separa do satélite; repete ao longo do rio (nomesDosRiosFC). Começa apagado: o efeito acende na cena dos rios.
+      // leve que a separa do satélite; repete ao longo do rio (nomesDosRiosFC). Só de perto (ZOOM_NOME_RIO, no efeito abaixo).
       // Fica acima do contorno, para o fio do município não cortar as letras
       m.addLayer({
         id: "rios-nome",
@@ -357,17 +362,17 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
           "text-rotate": ["get", "giro"],
           "text-rotation-alignment": "map",
           // ao lado da linha, não em cima dela: o rio continua à vista
-          "text-offset": [0, -0.9],
+          "text-offset": [0, -0.8],
           "text-font": ["Open Sans Semibold"],
           "text-size": TAMANHO_NOME_RIO,
-          "text-letter-spacing": 0.06,
-          "text-padding": 12,
+          "text-letter-spacing": 0.04,
+          "text-padding": 90,
         },
         paint: {
           "text-color": c.card,
           "text-halo-color": c.foreground,
-          "text-halo-width": 1.4,
-          "text-halo-blur": 0.6,
+          "text-halo-width": 1,
+          "text-halo-blur": 0.8,
           "text-opacity": 0,
           "text-opacity-transition": { duration: TROCA_NOME_RIO_MS, delay: 0 },
         },
@@ -430,18 +435,15 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     m.setPaintProperty("rio-aceso", "line-opacity", aceso ? 1 : 0)
   }, [carregado, rioAceso])
 
-  // os nomes dos rios: entram devagar na cena dos rios e saem fora dela; o rio da vez fica com o nome cheio, os outros mais leves
+  // os nomes dos rios: aparecem conforme o mapa aproxima (acendem durante o voo) e somem quando ele se afasta; discretos. Na cena
+  // dos rios, o rio da vez fica com o nome um pouco mais forte
   useEffect(() => {
     const m = mapa.current
     if (!m || !carregado || !pronto.current || !m.getLayer("rios-nome")) return
     m.setLayoutProperty("rios-nome", "text-size", TAMANHO_NOME_RIO * escala)
-    const opacidade: maplibregl.DataDrivenPropertyValueSpecification<number> = !nomesDosRios
-      ? 0
-      : rioAceso
-        ? ["case", ["==", ["get", "nome"], rioAceso], 1, 0.6]
-        : 0.9
-    m.setPaintProperty("rios-nome", "text-opacity", opacidade)
-  }, [carregado, nomesDosRios, rioAceso, escala])
+    const perto: maplibregl.ExpressionSpecification | number = rioAceso ? ["case", ["==", ["get", "nome"], rioAceso], 0.95, 0.7] : 0.8
+    m.setPaintProperty("rios-nome", "text-opacity", ["interpolate", ["linear"], ["zoom"], ZOOM_NOME_RIO.de, 0, ZOOM_NOME_RIO.ate, perto])
+  }, [carregado, rioAceso, escala])
 
   // os focos e o desmatamento acendem na vez deles e apagam fora dela
   useEffect(() => {
