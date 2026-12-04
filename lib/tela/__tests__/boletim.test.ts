@@ -363,7 +363,24 @@ describe("leitura do Open-Meteo", () => {
     }, agora)
     // 12h de ontem fica de fora (exatamente 24 h atrás); 13h de ontem e 12h de hoje entram; 13h de hoje ainda não terminou
     expect(r.chuva24h).toBe(3.5)
-    expect(r.dias).toEqual([{ data: "2026-12-03", chuvaMm: 3, probabilidade: 40, tMax: 31, tMin: 21 }])
+    // hoje é o que falta até a meia-noite: só a hora "13:00", que ainda corre (sem chance por hora, fica a do dia)
+    expect(r.dias).toEqual([{ data: "2026-12-03", chuvaMm: 9, probabilidade: 40, tMax: 31, tMin: 21 }])
+  })
+
+  it("hoje é o resto do dia: às 22h, a chuva da madrugada que o modelo somou não conta mais", () => {
+    // 22h locais de 3/12 = 2h UTC de 4/12
+    const agora = new Date(Date.UTC(2026, 11, 4, 2, 0, 0))
+    const r = lerResposta({
+      utc_offset_seconds: -4 * 3600,
+      hourly: {
+        time: ["2026-12-03T03:00", "2026-12-03T04:00", "2026-12-03T23:00", "2026-12-04T00:00", "2026-12-04T01:00"],
+        precipitation: [10, 5, 0.2, 0.3, 8],
+        precipitation_probability: [90, 90, 20, 30, 95],
+      },
+      daily: { time: ["2026-12-03", "2026-12-04"], precipitation_sum: [15, 20], precipitation_probability_max: [90, 95] },
+    }, agora)
+    // entram as horas que terminam às 23h e à meia-noite; a de 1h já é amanhã, e amanhã fica com o total do modelo
+    expect(r.dias.map((d) => [d.data, d.chuvaMm, d.probabilidade])).toEqual([["2026-12-03", 0.5, 30], ["2026-12-04", 20, 95]])
   })
 
   it("as próximas horas começam na hora que está correndo, com a hora local em que cada uma começa", () => {
@@ -426,7 +443,7 @@ describe("a ordem das estações no painel", () => {
 describe("vai chover? a frase diz o dia, e a barra acesa é esse dia", () => {
   const h = (inicio: string, mm: number): HoraPrevisao => ({ inicio, chuvaMm: mm, probabilidade: 90 })
   const d = (data: string, chuvaMm: number) => ({ data, chuvaMm, probabilidade: 80, tMax: 30, tMin: 21 })
-  // hoje 5,2 (já choveu de manhã), amanhã 14, sábado 15: antes a frase falava de amanhã e a barra acesa era a de sábado
+  // hoje 5,2 (o que falta do dia), amanhã 14, sábado 15: antes a frase falava de amanhã e a barra acesa era a de sábado
   const dias = [d("2026-12-03", 5.2), d("2026-12-04", 14), d("2026-12-05", 15), d("2026-12-06", 13)]
 
   it("chuva nas próximas horas: diz o dia e acende ele", () => {
@@ -436,8 +453,12 @@ describe("vai chover? a frase diz o dia, e a barra acesa é esse dia", () => {
     expect(vaiChover([h("2026-12-03T12:00", 2), h("2026-12-03T13:00", 2), h("2026-12-03T14:00", 0)], dias, HOJE)).toMatchObject({ frase: "Chuva agora, até as 14h", destaque: "2026-12-03" })
   })
 
-  it("sem chuva nas próximas horas: o próximo dia com chuva (a de hoje já passou)", () => {
-    expect(vaiChover([h("2026-12-03T13:00", 0)], dias, HOJE)).toEqual({ tom: "ok", frase: "Próxima chuva amanhã: 14 mm", apoio: null, destaque: "2026-12-04" })
+  it("sem chuva nas próximas horas: o próximo dia com chuva (hoje é só o que falta dele)", () => {
+    // a chuva de hoje já caiu: o resto do dia vem sem chuva
+    const semResto = [d("2026-12-03", 0), ...dias.slice(1)]
+    expect(vaiChover([h("2026-12-03T13:00", 0)], semResto, HOJE)).toEqual({ tom: "ok", frase: "Próxima chuva amanhã: 14 mm", apoio: null, destaque: "2026-12-04" })
+    // chuva no fim do dia, depois das horas que a frase olha: hoje mesmo
+    expect(vaiChover([h("2026-12-03T13:00", 0)], dias, HOJE)).toMatchObject({ frase: "Próxima chuva hoje: 5,2 mm", destaque: "2026-12-03" })
     expect(vaiChover(null, dias, HOJE)).toMatchObject({ frase: "Chuva prevista hoje: 5,2 mm", destaque: "2026-12-03" })
   })
 

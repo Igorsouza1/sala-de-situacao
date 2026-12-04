@@ -363,10 +363,10 @@ export function vaiChover(
     return { tom, frase, apoio: alerta(destaque), destaque }
   }
 
-  // com a previsão por hora e sem chuva nas próximas horas, a chuva de hoje já passou (o dia soma as horas que se foram): a
-  // próxima é de amanhã em diante
+  // sem chuva nas próximas horas: o primeiro dia com chuva. Hoje é só o que falta dele até a meia-noite (lerResposta), e entra
+  // quando a chuva vem depois das horas que a frase olha
   const porHora = !!horas && horas.length > 0
-  const primeiro = proximos.find((d) => temChuva(d) && (!porHora || diasAtras(d.data, hoje) < 0))
+  const primeiro = proximos.find(temChuva)
   if (primeiro) {
     const quando = diaDaPrevisao(primeiro.data, hoje).replace(/-feira$/, "")
     const frase = `${porHora ? "Próxima chuva" : "Chuva prevista"} ${quando}: ${mm(primeiro.chuvaMm)}`
