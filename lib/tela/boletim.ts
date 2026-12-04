@@ -215,7 +215,7 @@ export interface Manchete {
   frase: string
 }
 
-export type CenaId = "abertura" | "tempo" | "focos" | "desmatamento" | "rios" | "acoes" | "acompanhar"
+export type CenaId = "abertura" | "tempo" | "focos" | "desmatamento" | "rios" | "acoes"
 
 export interface Linha {
   tom: Tom
@@ -886,13 +886,33 @@ export function nomeDaFazenda(f: FazendaDaAcao | null): string | null {
 }
 
 /**
- * as ações de uma prioridade, na ordem em que a cena passa: um caminho pelo mapa (pedido: "a gente sai lá de cima, vai lá pra
- * baixo, sobe de novo depois desce de novo, não podemos ir pro mais próximo?"). Começa pela mais ao norte e vai sempre para a mais
- * perto das que faltam. As de fora do município não vão para a TV (pedido: "entrou coisas de Jardim, não precisamos mostrar")
+ * a ordem da cena das ações, fazenda por fazenda (pedido: "algumas fazendas têm mais de um, aí passamos 1 crítico, depois os demais
+ * e voltamos pra mesma fazenda"): todos os lugares de uma fazenda passam juntos, os de ação imediata antes dos de acompanhar. Na
+ * frente, a fazenda com mais ação imediata; empatando, a com mais lugares; depois, a mais ao norte. O lugar fora de imóvel do CAR
+ * (no rio, num dreno) entra sozinho, na vez da prioridade dele. Fora do município não vai para a TV (pedido: "entrou coisas de
+ * Jardim, não precisamos mostrar")
  */
-export function acoesDaCena(acoes: AcaoTela[] | null | undefined, prioridade: AcaoTela["prioridade"]): AcaoTela[] {
-  const faltam = (acoes ?? [])
-    .filter((a) => a.prioridade === prioridade && !a.foraDoMunicipio)
+export function acoesDaCena(acoes: AcaoTela[] | null | undefined): AcaoTela[] {
+  const grupos = new Map<string, AcaoTela[]>()
+  for (const a of acoes ?? []) {
+    if (a.foraDoMunicipio) continue
+    const chave = a.fazenda ? `f${a.fazenda.cod}` : `p${a.id}`
+    grupos.set(chave, [...(grupos.get(chave) ?? []), a])
+  }
+  const imediatas = (g: AcaoTela[]) => g.filter((a) => a.prioridade === "imediata").length
+  const norte = (g: AcaoTela[]) => Math.max(...g.map((a) => a.ponto[1]))
+  return [...grupos.values()]
+    .map((g) => [...caminhoDasAcoes(g.filter((a) => a.prioridade === "imediata")), ...caminhoDasAcoes(g.filter((a) => a.prioridade === "acompanhar"))])
+    .sort((a, b) => imediatas(b) - imediatas(a) || b.length - a.length || norte(b) - norte(a) || a[0].codigo.localeCompare(b[0].codigo))
+    .flat()
+}
+
+/**
+ * um caminho pelos lugares (pedido: "a gente sai lá de cima, vai lá pra baixo, sobe de novo depois desce de novo, não podemos ir
+ * pro mais próximo?"): começa pelo mais ao norte e vai sempre para o mais perto dos que faltam
+ */
+export function caminhoDasAcoes(acoes: AcaoTela[]): AcaoTela[] {
+  const faltam = [...acoes]
     // o desempate fixo (o código) deixa a ordem a mesma em toda volta
     .sort((a, b) => b.ponto[1] - a.ponto[1] || a.codigo.localeCompare(b.codigo))
   const caminho: AcaoTela[] = []
@@ -924,20 +944,21 @@ export const SEM_IMOVEL = "Fora de imóvel do CAR"
  * as fazendas de uma cena de ações, com quantas ações cada uma tem, na ordem da cena (a da primeira ação vem primeiro). As ações
  * fora de imóvel do CAR ficam juntas numa linha só, no fim
  */
-export function fazendasDasAcoes(acoes: AcaoTela[]): { nome: string; acoes: number; foraDoMunicipio: boolean }[] {
-  const porFazenda = new Map<string, { nome: string; acoes: number; foraDoMunicipio: boolean }>()
-  let semImovel = 0
+export function fazendasDasAcoes(acoes: AcaoTela[]): FazendaDaCena[] {
+  const porFazenda = new Map<string, FazendaDaCena>()
+  const semImovel: FazendaDaCena = { nome: SEM_IMOVEL, imediatas: 0, acompanhar: 0, foraDoMunicipio: false }
   for (const a of acoes) {
-    if (!a.fazenda) {
-      semImovel++
-      continue
-    }
-    const atual = porFazenda.get(a.fazenda.cod)
-    if (atual) atual.acoes++
-    else porFazenda.set(a.fazenda.cod, { nome: nomeDaFazenda(a.fazenda)!, acoes: 1, foraDoMunicipio: a.foraDoMunicipio })
+    const f = a.fazenda
+      ? porFazenda.get(a.fazenda.cod) ?? porFazenda.set(a.fazenda.cod, { nome: nomeDaFazenda(a.fazenda)!, imediatas: 0, acompanhar: 0, foraDoMunicipio: a.foraDoMunicipio }).get(a.fazenda.cod)!
+      : semImovel
+    if (a.prioridade === "imediata") f.imediatas++
+    else f.acompanhar++
   }
-  return [...porFazenda.values(), ...(semImovel ? [{ nome: SEM_IMOVEL, acoes: semImovel, foraDoMunicipio: false }] : [])]
+  return [...porFazenda.values(), ...(semImovel.imediatas + semImovel.acompanhar ? [semImovel] : [])]
 }
+
+/** uma linha da lista das fazendas da cena: quantos lugares de cada prioridade */
+export interface FazendaDaCena { nome: string; imediatas: number; acompanhar: number; foraDoMunicipio: boolean }
 
 /** o próximo passo como frase: sem o "Prioridade 1:" do levantamento (a cena já diz a prioridade), com maiúscula e ponto final */
 export function passoDaAcao(texto: string): string {
@@ -971,37 +992,38 @@ export function diaDaAcao(iso: string | null, hoje: Date): string | null {
 }
 
 /**
- * as duas cenas das ações (pedido: "as críticas imediatas merecem mais atenção, mas as de verificar/acompanhar precisam de um a
- * um também"): a de ação imediata e a de acompanhar, cada uma com a visão de todos os lugares e depois um lugar de cada vez, com a
- * foto. A imediata fica mais tempo em cada lugar. Sem ação de uma prioridade, a cena dela não existe
+ * a cena das ações para o secretário, fazenda por fazenda (pedido: "talvez seja melhor mostrar por fazendas, dá mais noção das
+ * fazendas prioritárias pra atuar"; antes eram duas cenas, a imediata e a de acompanhar, e a mesma fazenda voltava). A visão de
+ * todos os lugares e depois um lugar de cada vez, com a foto, como antes; cada lugar com a cor e o tempo da prioridade dele (a
+ * imediata fica mais). Sem ação, a cena não existe
  */
 function cenasDasAcoes(acoes: AcaoTela[] | null | undefined): Cena[] {
-  const cenas: Cena[] = []
-  for (const prioridade of ["imediata", "acompanhar"] as const) {
-    const lista = acoesDaCena(acoes, prioridade)
-    if (!lista.length) continue
-    const visao = caixaDosPontos(lista.map((a) => a.ponto), 0.02)!
-    const passos: PassoCena[] = [
-      { imovel: null, enquadrar: visao, segundos: SEGUNDOS_PASSO.visao },
-      ...lista.map((a) => ({ imovel: String(a.id), enquadrar: caixaDoPonto(a.ponto, MEIA_CAIXA_ACAO), segundos: SEGUNDOS_PASSO[prioridade] })),
-    ]
-    const fazendas = fazendasDasAcoes(lista).filter((f) => f.nome !== SEM_IMOVEL).length
-    const emFazendas = fazendas ? ` em ${plural(fazendas, "fazenda", "fazendas")}` : ""
-    cenas.push({
-      id: prioridade === "imediata" ? "acoes" : "acompanhar",
-      titulo: prioridade === "imediata" ? "Ação imediata" : "Para acompanhar",
-      tom: prioridade === "imediata" ? "crit" : "atencao",
-      frase: prioridade === "imediata"
-        ? `${plural(lista.length, "lugar pede", "lugares pedem")} ação imediata${emFazendas}`
-        : `${plural(lista.length, "lugar para verificar", "lugares para verificar")}${emFazendas}`,
-      fonte: "Levantamento de campo",
-      linhas: [],
-      enquadrar: visao,
-      segundos: passos.reduce((s, p) => s + p.segundos, 0),
-      passos,
-    })
-  }
-  return cenas
+  const lista = acoesDaCena(acoes)
+  if (!lista.length) return []
+  const visao = caixaDosPontos(lista.map((a) => a.ponto), 0.02)!
+  const passos: PassoCena[] = [
+    { imovel: null, enquadrar: visao, segundos: SEGUNDOS_PASSO.visao },
+    ...lista.map((a) => ({ imovel: String(a.id), enquadrar: caixaDoPonto(a.ponto, MEIA_CAIXA_ACAO), segundos: SEGUNDOS_PASSO[a.prioridade] })),
+  ]
+  const imediatas = lista.filter((a) => a.prioridade === "imediata").length
+  const acompanhar = lista.length - imediatas
+  const fazendas = fazendasDasAcoes(lista).filter((f) => f.nome !== SEM_IMOVEL).length
+  const partes = [
+    imediatas ? `${plural(imediatas, "lugar pede", "lugares pedem")} ação imediata` : null,
+    acompanhar ? (imediatas ? `${acompanhar} para verificar` : plural(acompanhar, "lugar para verificar", "lugares para verificar")) : null,
+  ].filter(Boolean)
+  const emFazendas = fazendas ? `${partes.length > 1 ? "," : ""} em ${plural(fazendas, "fazenda", "fazendas")}` : ""
+  return [{
+    id: "acoes",
+    titulo: "Ações por fazenda",
+    tom: imediatas ? "crit" : "atencao",
+    frase: `${partes.join(", ")}${emFazendas}`,
+    fonte: "Levantamento de campo",
+    linhas: [],
+    enquadrar: visao,
+    segundos: passos.reduce((s, p) => s + p.segundos, 0),
+    passos,
+  }]
 }
 
 // ── Boletim ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1136,7 +1158,7 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
 }
 
 /** a ordem das cenas depois da abertura ("agora") */
-export const ORDEM_DAS_CENAS = ["tempo", "desmatamento", "focos", "rios", "acoes", "acompanhar"] as const
+export const ORDEM_DAS_CENAS = ["tempo", "desmatamento", "focos", "rios", "acoes"] as const
 
 /** até quando o dado da tela vale: passado isso, a tela diz que está desatualizada em vez de mostrar o velho como se fosse de agora */
 export const MINUTOS_VALIDADE = 60

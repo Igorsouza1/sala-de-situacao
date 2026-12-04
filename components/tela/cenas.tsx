@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import type { LucideIcon } from "lucide-react"
-import { ArrowUp, ClipboardCheck, CloudRain, Eye, Flame, LayoutGrid, TreePine, Waves } from "lucide-react"
+import { ArrowUp, ClipboardCheck, CloudRain, Flame, LayoutGrid, TreePine, Waves } from "lucide-react"
 import { differenceInCalendarDays, parseISO, format } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import { TOM_COR, TOM_PALAVRA, quando } from "@/components/situacao/estado"
@@ -63,7 +63,6 @@ export const ICONE_CENA: Record<CenaId, LucideIcon> = {
   desmatamento: TreePine,
   rios: Waves,
   acoes: ClipboardCheck,
-  acompanhar: Eye,
 }
 
 const grau = (v: number) => `${Math.round(v)}°`
@@ -822,15 +821,20 @@ function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; 
 const COR_PRIORIDADE: Record<AcaoTela["prioridade"], string> = { imediata: "var(--color-crit)", acompanhar: "var(--color-warn)" }
 
 /**
- * as cenas das ações para o secretário (pedido: "ações que foram realizadas e identificadas, sugerindo ao secretário próximos
- * passos"). Na visão, quantos lugares e em que fazendas; depois um lugar de cada vez: a fazenda, o que a equipe viu, por que
- * importa e o próximo passo, que é o que o secretário leva da tela. A foto fica no mapa, ao lado do ponto (FotoDaAcao, TelaTV)
+ * a cena das ações para o secretário (pedido: "ações que foram realizadas e identificadas, sugerindo ao secretário próximos
+ * passos"), fazenda por fazenda (acoesDaCena). Na visão, quantos lugares e em que fazendas, com quantos de cada prioridade; depois
+ * um lugar de cada vez: a prioridade (em cor e em palavra), a fazenda, o que a equipe viu, por que importa e o próximo passo, que é
+ * o que o secretário leva da tela. A foto fica no mapa, ao lado do ponto (FotoDaAcao, TelaTV)
  */
 function CenaAcoes({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; hoje: Date; passo: number }) {
-  const prioridade: AcaoTela["prioridade"] = cena.id === "acoes" ? "imediata" : "acompanhar"
-  const lista = acoesDaCena(dados.acoes, prioridade)
-  const cor = COR_PRIORIDADE[prioridade]
+  const lista = acoesDaCena(dados.acoes)
   const daVez = passo >= 1 ? lista[passo - 1] ?? null : null
+  const cor = daVez ? COR_PRIORIDADE[daVez.prioridade] : cena.tom === "crit" ? COR_PRIORIDADE.imediata : COR_PRIORIDADE.acompanhar
+  // os traços do andamento: a cor de cada lugar, e um respiro maior quando a fazenda muda
+  const doGrupo = (a: AcaoTela) => a.fazenda?.cod ?? `p${a.id}`
+  const tracos = lista.map((a, i) => ({ cor: COR_PRIORIDADE[a.prioridade], novaFazenda: i > 0 && doGrupo(a) !== doGrupo(lista[i - 1]) }))
+  // quantos lugares a fazenda da vez tem, e qual deles é este
+  const daFazenda = daVez ? lista.filter((a) => doGrupo(a) === doGrupo(daVez)) : []
   const duracaoMs = (cena.passos?.[passo]?.segundos ?? 0) * 1000
   const datas = lista.map((a) => a.observadoEm).filter((d): d is string => d != null).sort()
   const mes = (iso: string) => format(new Date(iso), "MMMM", { locale: ptBR })
@@ -843,7 +847,7 @@ function CenaAcoes({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela;
     <>
       <Bloco titulo={cena.titulo} cor={cor} tom={cena.tom} ordem={0}>
         {/* um traço por lugar: o de agora enche no tempo dele, os que passaram ficam cheios. Diz quanto falta sem número */}
-        <Andamento total={lista.length} atual={passo - 1} cor={cor} duracaoMs={duracaoMs} />
+        <Andamento tracos={tracos} atual={passo - 1} duracaoMs={duracaoMs} />
         <AnimatePresence mode="wait" initial={false}>
           <motion.div
             key={daVez?.id ?? "visao"}
@@ -853,7 +857,11 @@ function CenaAcoes({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela;
             transition={{ duration: 0.3 }}
             className="mt-4"
           >
-            {daVez ? <AcaoDaVez acao={daVez} hoje={hoje} /> : <Frase frase={cena.frase} apoio={quandoFoi} />}
+            {daVez ? (
+              <AcaoDaVez acao={daVez} hoje={hoje} naFazenda={daFazenda.length > 1 ? { este: daFazenda.indexOf(daVez) + 1, de: daFazenda.length } : null} />
+            ) : (
+              <Frase frase={cena.frase} apoio={quandoFoi} />
+            )}
           </motion.div>
         </AnimatePresence>
       </Bloco>
@@ -868,12 +876,14 @@ function CenaAcoes({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela;
             <Bloco titulo="Onde" cor={cor} ordem={1}>
               <ul className="space-y-1">
                 {fazendasDasAcoes(lista).map((f) => (
-                  <li key={f.nome} className="flex min-h-[28px] items-baseline gap-3">
+                  <li key={f.nome} className="flex min-h-[28px] items-center gap-3">
                     <span className={`min-w-0 flex-1 truncate text-sm ${f.nome === SEM_IMOVEL ? "text-muted-foreground" : "font-medium"}`}>
                       {f.nome}
                       {f.foraDoMunicipio && <span className="font-normal text-muted-foreground"> · fora do município</span>}
                     </span>
-                    <span className="w-20 flex-none text-right text-xs text-muted-foreground">{f.acoes === 1 ? "1 lugar" : `${f.acoes} lugares`}</span>
+                    {/* quantos de cada prioridade, com o ponto da cor do mapa; cada uma na sua coluna em todas as linhas (6.2 regra 8) */}
+                    <ContaDaPrioridade n={f.imediatas} cor={COR_PRIORIDADE.imediata} />
+                    <ContaDaPrioridade n={f.acompanhar} cor={COR_PRIORIDADE.acompanhar} />
                   </li>
                 ))}
               </ul>
@@ -885,8 +895,28 @@ function CenaAcoes({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela;
   )
 }
 
-/** o lugar da vez: a fazenda grande (é o que se procura na sala), quando foi visto e onde, o que se viu e por que importa */
-function AcaoDaVez({ acao, hoje }: { acao: AcaoTela; hoje: Date }) {
+/** quantos lugares de uma prioridade a fazenda tem, com o ponto da cor; nenhum, a coluna fica vazia */
+function ContaDaPrioridade({ n, cor }: { n: number; cor: string }) {
+  return (
+    <span className="flex w-8 flex-none items-center justify-end gap-1.5 text-xs tabular-nums text-muted-foreground">
+      {n > 0 && (
+        <>
+          <span aria-hidden className="h-2 w-2 rounded-full" style={{ background: cor }} />
+          {n}
+        </>
+      )}
+    </span>
+  )
+}
+
+/** a prioridade do lugar da vez, em cor e em palavra (a cena junta as duas) */
+const NOME_PRIORIDADE: Record<AcaoTela["prioridade"], string> = { imediata: "Ação imediata", acompanhar: "Para acompanhar" }
+
+/**
+ * o lugar da vez: a prioridade, a fazenda grande (é o que se procura na sala), quando foi visto e onde, o que se viu e por que
+ * importa. Na fazenda com mais de um lugar, qual deles é este ("1 de 3 nesta fazenda")
+ */
+function AcaoDaVez({ acao, hoje, naFazenda }: { acao: AcaoTela; hoje: Date; naFazenda: { este: number; de: number } | null }) {
   const fazenda = nomeDaFazenda(acao.fazenda)
   const quando = diaDaAcao(acao.observadoEm, hoje)
   // fora de imóvel do CAR, o nome do ponto diz onde é ("dreno da São Francisco e Gramado"), quando diz alguma coisa
@@ -895,6 +925,11 @@ function AcaoDaVez({ acao, hoje }: { acao: AcaoTela; hoje: Date }) {
     .filter(Boolean).join(", ")
   return (
     <>
+      <p className="mb-2 flex items-center gap-2 text-xs">
+        <span aria-hidden className="h-2 w-2 flex-none rounded-full" style={{ background: COR_PRIORIDADE[acao.prioridade] }} />
+        <span className="font-semibold">{NOME_PRIORIDADE[acao.prioridade]}</span>
+        {naFazenda && <span className="text-muted-foreground">· {naFazenda.este} de {naFazenda.de} nesta fazenda</span>}
+      </p>
       <p className="text-2xl font-semibold leading-tight">{titulo}</p>
       {onde && <p className="mt-1 text-xs text-muted-foreground">{onde}</p>}
       <p className="mt-4 text-[13px] font-semibold text-muted-foreground">O que a equipe viu</p>
@@ -927,13 +962,16 @@ function Mitigacao({ acao }: { acao: AcaoTela }) {
   )
 }
 
-/** um traço por lugar da cena: os que passaram cheios, o de agora enchendo no tempo dele, os que faltam apagados */
-function Andamento({ total, atual, cor, duracaoMs }: { total: number; atual: number; cor: string; duracaoMs: number }) {
+/**
+ * um traço por lugar da cena, na cor da prioridade dele: os que passaram cheios, o de agora enchendo no tempo dele, os que faltam
+ * apagados. Entre uma fazenda e outra o respiro é maior: os lugares da mesma fazenda ficam juntos
+ */
+function Andamento({ tracos, atual, duracaoMs }: { tracos: { cor: string; novaFazenda: boolean }[]; atual: number; duracaoMs: number }) {
   const reduzir = useReducedMotion()
   return (
     <div aria-hidden className="mt-1 flex gap-1">
-      {Array.from({ length: total }, (_, i) => (
-        <span key={i} className="relative h-[3px] flex-1 overflow-hidden rounded-full bg-border">
+      {tracos.map(({ cor, novaFazenda }, i) => (
+        <span key={i} className={`relative h-[3px] flex-1 overflow-hidden rounded-full bg-border ${novaFazenda ? "ml-2" : ""}`}>
           {i < atual && <span className="absolute inset-0" style={{ background: cor }} />}
           {i === atual && (
             <motion.span
@@ -961,7 +999,6 @@ export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "dia", 
     case "focos": return <CenaFocos cena={cena} dados={dados} hoje={hoje} passo={passo} />
     case "desmatamento": return <CenaDesmatamento cena={cena} dados={dados} hoje={hoje} passo={passo} />
     case "rios": return <CenaRios cena={cena} dados={dados} hoje={hoje} passo={passo} />
-    case "acoes":
-    case "acompanhar": return <CenaAcoes cena={cena} dados={dados} hoje={hoje} passo={passo} />
+    case "acoes": return <CenaAcoes cena={cena} dados={dados} hoje={hoje} passo={passo} />
   }
 }

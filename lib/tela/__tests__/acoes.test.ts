@@ -1,5 +1,6 @@
 import {
   acoesDaCena,
+  caminhoDasAcoes,
   coordenada,
   nomeDoPonto,
   diaDaAcao,
@@ -88,37 +89,49 @@ describe("o dia em que a equipe viu", () => {
 })
 
 describe("as fazendas de uma cena", () => {
-  it("na ordem da cena, com quantos lugares cada uma; fora de imóvel numa linha só, no fim", () => {
+  it("na ordem da cena, com quantos lugares de cada prioridade; fora de imóvel numa linha só, no fim", () => {
     const lista = [
       acao({ fazenda: fazenda("MS-2", "Fazenda Rancho Mimoso") }),
       acao({ fazenda: null }),
-      acao({ fazenda: fazenda("MS-2", "Fazenda Rancho Mimoso") }),
+      acao({ fazenda: fazenda("MS-2", "Fazenda Rancho Mimoso"), prioridade: "acompanhar" }),
       acao({ fazenda: fazenda("MS-3", "Fazenda Beira Rio em Jardim - MS"), foraDoMunicipio: true }),
-      acao({ fazenda: null }),
+      acao({ fazenda: null, prioridade: "acompanhar" }),
     ]
     expect(fazendasDasAcoes(lista)).toEqual([
-      { nome: "Fazenda Rancho Mimoso", acoes: 2, foraDoMunicipio: false },
-      { nome: "Fazenda Beira Rio", acoes: 1, foraDoMunicipio: true },
-      { nome: SEM_IMOVEL, acoes: 2, foraDoMunicipio: false },
+      { nome: "Fazenda Rancho Mimoso", imediatas: 1, acompanhar: 1, foraDoMunicipio: false },
+      { nome: "Fazenda Beira Rio", imediatas: 1, acompanhar: 0, foraDoMunicipio: true },
+      { nome: SEM_IMOVEL, imediatas: 1, acompanhar: 1, foraDoMunicipio: false },
     ])
   })
 })
 
-describe("as cenas das ações", () => {
-  it("uma cena por prioridade, no fim da volta: a visão e depois um lugar de cada vez, a imediata mais demorada", () => {
+describe("a cena das ações", () => {
+  it("uma cena só, no fim da volta: a visão e depois um lugar de cada vez, cada um no tempo da prioridade dele", () => {
     const imediatas = [acoe("2026-08-04T18:43:00Z"), acoe("2026-03-18T14:35:00Z", { fazenda: fazenda("MS-2", "Fazenda Rancho Mimoso") })]
     const acompanhar = [acoe("2026-08-06T14:16:00Z", { prioridade: "acompanhar", fazenda: null })]
     const b = montarBoletim(base([...imediatas, ...acompanhar]), HOJE)
-    expect(b.cenas.map((c) => c.id)).toEqual(["abertura", "tempo", "desmatamento", "focos", "acoes", "acompanhar"])
+    expect(b.cenas.map((c) => c.id)).toEqual(["abertura", "tempo", "desmatamento", "focos", "acoes"])
 
-    const ja = b.cenas.find((c) => c.id === "acoes")!
-    expect(ja).toMatchObject({ titulo: "Ação imediata", tom: "crit", frase: "2 lugares pedem ação imediata em 2 fazendas" })
-    expect(ja.passos!.map((p) => p.imovel)).toEqual([null, String(imediatas[0].id), String(imediatas[1].id)])
-    expect(ja.segundos).toBe(SEGUNDOS_PASSO.visao + 2 * SEGUNDOS_PASSO.imediata)
+    const cena = b.cenas.find((c) => c.id === "acoes")!
+    expect(cena).toMatchObject({ titulo: "Ações por fazenda", tom: "crit", frase: "2 lugares pedem ação imediata, 1 para verificar, em 2 fazendas" })
+    expect(cena.passos).toHaveLength(4)
+    expect(cena.segundos).toBe(SEGUNDOS_PASSO.visao + 2 * SEGUNDOS_PASSO.imediata + SEGUNDOS_PASSO.acompanhar)
+  })
 
-    const depois = b.cenas.find((c) => c.id === "acompanhar")!
-    expect(depois).toMatchObject({ titulo: "Para acompanhar", tom: "atencao", frase: "1 lugar para verificar" })
-    expect(depois.segundos).toBe(SEGUNDOS_PASSO.visao + SEGUNDOS_PASSO.acompanhar)
+  it("fazenda por fazenda: os lugares da mesma fazenda juntos, o imediato antes; na frente a fazenda com mais ação imediata", () => {
+    const santaMarta = fazenda("MS-1", "Fazenda Santa Marta")
+    const mimoso = fazenda("MS-2", "Fazenda Rancho Mimoso")
+    const lista = [
+      acoe("2026-08-04T18:43:00Z", { codigo: "SM acompanhar", prioridade: "acompanhar", fazenda: santaMarta, ponto: [-56.58, -20.9] }),
+      acoe("2026-08-04T18:43:00Z", { codigo: "MI 1", fazenda: mimoso, ponto: [-56.51, -21.0] }),
+      acoe("2026-08-04T18:43:00Z", { codigo: "SM 1", fazenda: santaMarta, ponto: [-56.58, -20.98] }),
+      acoe("2026-08-04T18:43:00Z", { codigo: "dreno", prioridade: "acompanhar", fazenda: null, ponto: [-56.5, -20.5] }),
+      acoe("2026-08-04T18:43:00Z", { codigo: "MI 2", fazenda: mimoso, ponto: [-56.52, -21.01] }),
+      acoe("2026-08-04T18:43:00Z", { codigo: "rio", fazenda: null, ponto: [-56.4, -21.3] }),
+    ]
+    // o Rancho Mimoso tem duas imediatas; a Santa Marta, uma imediata e uma para acompanhar (o imediato passa antes, mesmo mais
+    // ao sul); o ponto do rio, uma imediata sozinha; o dreno, só para acompanhar, fica por último
+    expect(acoesDaCena(lista).map((a) => a.codigo)).toEqual(["MI 1", "MI 2", "SM 1", "SM acompanhar", "rio", "dreno"])
   })
 
   it("um caminho pelo mapa: começa pela mais ao norte e vai sempre para a mais perto (sem subir e descer)", () => {
@@ -129,20 +142,20 @@ describe("as cenas das ações", () => {
       acoe("2026-05-19T14:24:00Z", { codigo: "RP 03", ponto: [-56.561634, -21.420117] }),
       acoe("2026-03-18T14:35:00Z", { codigo: "MI 11", ponto: [-56.515977, -20.996826] }),
     ]
-    expect(acoesDaCena(lista, "imediata").map((a) => a.codigo)).toEqual(["BJ 08", "MI 11", "RP 03", "PR 09"])
+    expect(caminhoDasAcoes(lista).map((a) => a.codigo)).toEqual(["BJ 08", "MI 11", "RP 03", "PR 09"])
   })
 
-  it("sem ação, nenhuma das duas cenas", () => {
+  it("sem ação, sem cena; só para acompanhar, a cena é âmbar e diz isso", () => {
     expect(montarBoletim(base([]), HOJE).cenas.map((c) => c.id)).not.toContain("acoes")
     const soAcompanhar = montarBoletim(base([acoe("2026-08-06T14:16:00Z", { prioridade: "acompanhar" })]), HOJE)
-    expect(soAcompanhar.cenas.map((c) => c.id)).toEqual(["abertura", "tempo", "desmatamento", "focos", "acompanhar"])
+    expect(soAcompanhar.cenas.find((c) => c.id === "acoes")).toMatchObject({ tom: "atencao", frase: "1 lugar para verificar em 1 fazenda" })
   })
 })
 
 describe("o que não vai para a TV", () => {
   it("as ações de fora do município ficam de fora das cenas e da conta", () => {
     const lista = [acoe("2026-08-04T18:43:00Z"), acoe("2026-02-06T17:09:00Z", { foraDoMunicipio: true })]
-    expect(acoesDaCena(lista, "imediata")).toHaveLength(1)
+    expect(acoesDaCena(lista)).toHaveLength(1)
     const so = montarBoletim(base([acoe("2026-02-06T17:09:00Z", { foraDoMunicipio: true })]), HOJE)
     expect(so.cenas.map((c) => c.id)).not.toContain("acoes")
   })

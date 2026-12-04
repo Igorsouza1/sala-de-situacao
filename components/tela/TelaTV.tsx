@@ -191,7 +191,7 @@ function useMedida(): Medida {
  * - O mapa fica em `window.__mapaTela`, para olhar pelo console.
  * A TV de verdade abre sem `?teste`; nela o controle remoto do Fire TV e o teclado também passam, voltam e pausam.
  */
-const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios", "acoes", "acompanhar"]
+const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios", "acoes"]
 const GUARDADO_TESTE = "tela-teste"
 
 interface PedidoTeste {
@@ -281,10 +281,11 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   }, [passo, parado, tempos, idAtual, indice])
   const passoAtual: PassoCena | null = passos ? passos[Math.min(passo, passos.length - 1)] : null
 
-  // as cenas das ações: a lista da prioridade da cena, na ordem dos passos, e a ação da vez (com a foto ao lado do ponto)
-  const prioridadeDaCena: AcaoTela["prioridade"] | null = idAtual === "acoes" ? "imediata" : idAtual === "acompanhar" ? "acompanhar" : null
+  // a cena das ações: a lista fazenda por fazenda, na ordem dos passos, e a ação da vez (com a foto ao lado do ponto)
+  const naCenaDasAcoes = idAtual === "acoes"
   const acoesDaVolta = useMemo(() => dados?.acoes ?? [], [dados])
-  const acaoDaVez = prioridadeDaCena ? acoesDaCena(acoesDaVolta, prioridadeDaCena).find((a) => String(a.id) === passoAtual?.imovel) ?? null : null
+  const acoesDaCenaAtual = useMemo(() => acoesDaCena(acoesDaVolta), [acoesDaVolta])
+  const acaoDaVez = naCenaDasAcoes ? acoesDaCenaAtual.find((a) => String(a.id) === passoAtual?.imovel) ?? null : null
   const comFoto = acaoDaVez?.fotoUrl != null
 
   // o mesmo enquadramento não faz o mapa voar de novo
@@ -439,7 +440,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     [dados, minuto],
   )
   // os imóveis com foco e com alerta: no mapa só na cena do assunto deles, com o número que têm na lista do painel
-  const imoveisDe: AssuntoImovel | null = atual?.id === "focos" || atual?.id === "desmatamento" ? atual.id : prioridadeDaCena ? "acoes" : null
+  const imoveisDe: AssuntoImovel | null = atual?.id === "focos" || atual?.id === "desmatamento" ? atual.id : naCenaDasAcoes ? "acoes" : null
   const imoveisMapa = useMemo<ImovelMapa[]>(() => {
     if (!dados) return []
     const comFoco = new Set(focosPorImovel(dados.focos, dados.imoveis ?? [], hoje).imoveis.map((g) => g.imovel.cod))
@@ -487,7 +488,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const marcas = dados
     ? marcasDoMapa(dados, hoje, escala, modoClima, voltas, imoveisDe, passoAtual?.imovel ?? null, {
         pontos: ordemDosRios.flatMap((id) => pontosRio.filter((p) => p.id === id)), naCena: naCenaDosRios, daVez: pontoDaVez?.id ?? null,
-      }, { todas: acoesDaVolta, naCena: prioridadeDaCena, daVez: acaoDaVez?.id ?? null })
+      }, { todas: acoesDaVolta, naCena: naCenaDasAcoes, daVez: acaoDaVez?.id ?? null })
     : []
   // a régua da cor dos círculos e das nuvens fica aqui, uma vez só (pedido: "tem uma legenda 'menos chuva' 'mais chuva' que se
   // repete pros 3, pra que cada um ter uma"): o painel da chuva fica só com as respostas
@@ -497,7 +498,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     ? itensDaLegenda(
         dados.regiao.unidades.length > 0, (dados.linhasDosRios ?? []).length > 0,
         atual?.id === "focos" && focosMapa.length > 0, atual?.id === "desmatamento" && alertasMapa.length > 0,
-        !circulos || prioridadeDaCena || naCenaDosRios ? null : modoClima,
+        !circulos || naCenaDasAcoes || naCenaDosRios ? null : modoClima,
         imoveisDe && imoveisMapa.some((i) => i[imoveisDe]) ? imoveisDe : null,
         naChuva && fase === "nuvens" && sat ? sat.classes : [],
       )
@@ -544,10 +545,10 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           />
           {cenas.length > 0 && <Dock cenas={cenas} indice={indice} seguro={seguro} />}
           {legenda.length > 0 && <Legenda itens={legenda} seguro={seguro} />}
-          {prioridadeDaCena && (
+          {naCenaDasAcoes && (
             <FotoDaAcao
               acao={acaoDaVez}
-              todas={acoesDaCena(acoesDaVolta, prioridadeDaCena)}
+              todas={acoesDaCenaAtual}
               hoje={hoje}
               esquerda={seguro.esquerda + LARGURA_VISTA + MARGEM + 8}
               cima={seguro.y + MARGEM + 24}
@@ -1020,8 +1021,8 @@ function marcasDoMapa(
   voltas: Record<"focos" | "desmatamento", string[]>, cenaDeImoveis: AssuntoImovel | null, imovelAtivo: string | null,
   /** os pontos de medição dos rios, na ordem da cena; na cena dos rios ganham número e, na vez de cada um, o nome */
   rios: { pontos: PontoDeRio[]; naCena: boolean; daVez: string | null },
-  /** as ações em aberto; os pontos da prioridade da cena aparecem, o da vez maior */
-  acoes: { todas: AcaoTela[]; naCena: AcaoTela["prioridade"] | null; daVez: number | null },
+  /** as ações em aberto; na cena delas os pontos aparecem, cada um na cor da prioridade, o da vez maior */
+  acoes: { todas: AcaoTela[]; naCena: boolean; daVez: number | null },
 ): Marca[] {
   const marcas: Marca[] = []
   for (const a of acoes.todas) {
@@ -1032,7 +1033,7 @@ function marcasDoMapa(
       conteudo: (
         <PontoDaAcao
           cor={a.prioridade === "imediata" ? "var(--color-crit)" : "var(--color-warn)"}
-          visivel={acoes.naCena === a.prioridade && !a.foraDoMunicipio}
+          visivel={acoes.naCena && !a.foraDoMunicipio}
           daVez={acoes.daVez === a.id}
           escala={escala}
         />
@@ -1091,7 +1092,7 @@ function marcasDoMapa(
       ponto: e.ponto,
       // o círculo é a estação: o meio dele fica em cima do lugar dela
       ancora: "center",
-      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={acoes.naCena == null && !rios.naCena} />,
+      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={!acoes.naCena && !rios.naCena} />,
     })
   }
   // a estação da ANA no Miranda também tem pluviômetro: na cena da chuva ela entra com as do tempo (pedido), só com a chuva
@@ -1107,7 +1108,7 @@ function marcasDoMapa(
       id: `clima-${estacao.id}`,
       ponto: t.ponto,
       ancora: "center",
-      conteudo: <CirculoClima estacao={estacao} modo={modo} escala={escala} visivel={modo === "chuva" && acoes.naCena == null && !rios.naCena} />,
+      conteudo: <CirculoClima estacao={estacao} modo={modo} escala={escala} visivel={modo === "chuva" && !acoes.naCena && !rios.naCena} />,
     })
   }
   const chuva = dados.previsao?.chuva24h
