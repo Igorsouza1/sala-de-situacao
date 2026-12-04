@@ -11,13 +11,9 @@ Exceptions are listed in `lib/supabase/auth-policy.ts`, by exact path and method
   is an existing community reporting page with location selection and an offline
   queue, without a login prerequisite. Requiring a session would break this
   product flow. Other javali APIs remain protected. This is the decision for #57.
-- `POST /api/balneario-municipal/sync` can bypass session authentication only
-  when its bearer header matches the configured, nonempty `CRON_SECRET`.
-  Anonymous callers with a missing/incorrect secret receive 401. The handler
-  retains its own machine authorization check.
 
 Auth callbacks are outside `/api`; `/api/auth/role` remains protected. Scheduled
-FIRMS/MapBiomas ingestion calls Supabase Edge Functions directly; those functions
+FIRMS/MapBiomas ingestion and the Formoso sheet sync (`formoso-sync`) call Supabase Edge Functions directly; those functions
 continue validating `CRON_SECRET` in `supabase/functions/_shared/edge.ts`.
 
 Print action dossiers resolve a tenant and return 404 for inaccessible actions.

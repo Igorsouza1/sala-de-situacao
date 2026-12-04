@@ -1,13 +1,11 @@
 "use client"
 
-import { useCallback, useState, type ReactNode } from "react"
-import { ArrowLeft, CloudRain, Droplet, Droplets, Eye, Flame, Info, PawPrint, RefreshCw, TriangleAlert, TreePine, Waves, type LucideIcon } from "lucide-react"
+import { useState, type ReactNode } from "react"
+import { ArrowLeft, CloudRain, Droplet, Droplets, Eye, Flame, Info, PawPrint, TriangleAlert, TreePine, Waves, type LucideIcon } from "lucide-react"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
-import { useToast } from "@/hooks/use-toast"
-import { useUserRole } from "@/hooks/useUserRole"
 import { formatDate } from "@/lib/helpers/formatter/formatDate"
 import { formatTime } from "@/lib/helpers/formatter/formatTime"
 import { KpiCard } from "@/components/dashboard/kpis/KpiCard"
@@ -259,39 +257,13 @@ function DetalhePrata({ voltar }: { voltar: () => void }) {
 
 function DetalheFormoso({ voltar }: { voltar: () => void }) {
   const [selectedYear, setSelectedYear] = useState(() => String(new Date().getFullYear()))
-  const { canEdit } = useUserRole()
-  const { toast } = useToast()
-  const [sincronizando, setSincronizando] = useState(false)
   const nivel = useJson<{ current: number | null; deltaPct: number | null }>("/api/balneario-municipal/indicadores/nivel-agua")
   const chuva = useJson<{ mtdAtual: number | null; deltaPct: number | null }>("/api/balneario-municipal/indicadores/pluviometria")
   const secchi = useJson<{ current: number | null; deltaPct: number | null }>("/api/balneario-municipal/indicadores/secchi")
 
-  const sincronizar = useCallback(async () => {
-    setSincronizando(true)
-    try {
-      const res = await fetch("/api/balneario-municipal/sync", { method: "POST" })
-      const json = await res.json()
-      if (json?.success) {
-        const { inserted, updated } = json.data
-        toast({ title: "Planilha sincronizada", description: `${inserted} registro(s) novo(s) e ${updated} atualizado(s).` })
-      } else {
-        toast({ title: "Não foi possível sincronizar", description: String(json?.error?.message ?? json?.error ?? "Tente de novo em instantes."), variant: "destructive" })
-      }
-    } catch {
-      toast({ title: "Não foi possível sincronizar", description: "Parece que você está sem conexão. Tente de novo quando voltar.", variant: "destructive" })
-    } finally {
-      setSincronizando(false)
-    }
-  }, [toast])
-
   return (
     <Moldura tipo="formoso" voltar={voltar} acao={<SeletorAno ano={selectedYear} onChange={setSelectedYear} />}>
-      {canEdit && (
-        <Button variant="outline" onClick={sincronizar} disabled={sincronizando} className="min-h-10 w-full gap-2">
-          <RefreshCw className={sincronizando ? "h-4 w-4 animate-spin" : "h-4 w-4"} aria-hidden />
-          {sincronizando ? "Sincronizando a planilha…" : "Sincronizar planilha"}
-        </Button>
-      )}
+      <p className="text-sm text-muted-foreground">A planilha do balneário é lida sozinha, todo dia às 10h.</p>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <KpiCard title="Nível da água" icon={Droplet} value={nivel.data?.current ?? null} unit="cm" trend={trend(nivel.data?.deltaPct)} trendSemantic="neutro" trendLabel={pct(nivel.data?.deltaPct, "vs mesmo período ano passado")} colorScheme="info" loading={nivel.estado === "carregando"} />
         <KpiCard title="Pluviometria" icon={CloudRain} value={chuva.data?.mtdAtual ?? null} unit="mm" trend={trend(chuva.data?.deltaPct)} trendSemantic="neutro" trendLabel={pct(chuva.data?.deltaPct, "vs mesmo período ano passado")} colorScheme="info" loading={chuva.estado === "carregando"} />

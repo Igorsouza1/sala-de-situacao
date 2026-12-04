@@ -34,15 +34,13 @@ it('fails closed on auth infrastructure errors', async () => {
   expect((await updateSession(request('/print/dossie/1'))).headers.get('location')).toContain('/sign-in');
 });
 
-it('allows machine sync only with the configured secret', async () => {
+it('no API accepts the cron secret in place of a session (the sheet sync moved to a Supabase function)', async () => {
   process.env.CRON_SECRET = 'test-cron-secret';
   const sync = new NextRequest('https://example.com/api/balneario-municipal/sync', {
     method: 'POST', headers: { Authorization: 'Bearer test-cron-secret' },
   });
-  expect((await updateSession(sync)).status).toBe(200);
-  expect((await updateSession(request('/api/balneario-municipal/sync', 'POST'))).status).toBe(401);
-  delete process.env.CRON_SECRET;
   expect((await updateSession(sync)).status).toBe(401);
+  delete process.env.CRON_SECRET;
 });
 
 describe('a Região aberta fica num cookie (a Organização segue a Região)', () => {
