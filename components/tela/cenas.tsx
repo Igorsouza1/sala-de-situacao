@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import type { LucideIcon } from "lucide-react"
-import { ArrowUp, ClipboardCheck, CloudRain, Flame, LayoutGrid, TreePine, Waves } from "lucide-react"
+import { ArrowUp, ClipboardCheck, CloudRain, Flame, LayoutGrid, Sprout, TreePine, Waves } from "lucide-react"
 import { differenceInCalendarDays, parseISO, format } from "date-fns"
 import { ptBR } from "date-fns/locale"
 import { TOM_COR, TOM_PALAVRA, quando } from "@/components/situacao/estado"
@@ -49,6 +49,7 @@ import type { ClasseChuva } from "@/lib/tela/nuvens"
 import { pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
 import { PainelDoRio } from "./grafico-do-rio"
 import { previsaoDoTurvamento } from "@/lib/tela/turvamento"
+import { fraseDaMargem, hectaresDaMargem, nomeDaMargem, notasDaMargem, parteDasFazendas } from "@/lib/tela/margens"
 import { corDoClima } from "./cor-clima"
 
 // As cenas da tela como um boletim de TV, não como um painel de controle (pedido: "a sidebar está com cara de IA, pesada, confusa,
@@ -63,6 +64,7 @@ export const ICONE_CENA: Record<CenaId, LucideIcon> = {
   focos: Flame,
   desmatamento: TreePine,
   rios: Waves,
+  margens: Sprout,
   acoes: ClipboardCheck,
 }
 
@@ -825,6 +827,70 @@ function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; 
   )
 }
 
+// ── Margens ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * As margens de rio sem mata acima dos passeios (pedido: o secretário "entender do turvamento dos rios melhor que todos da
+ * cidade": onde a terra chega ao rio). Primeiro o município: quanto falta e quantas fazendas; depois o mapa aproxima uma fazenda de
+ * cada vez, com as margens sem mata em ocre ao lado do rio, e a linha dela abre aqui: para onde a terra desce, o passeio rio abaixo e
+ * duas ou três notas em palavras (quanto da margem, encosta, estrada de terra cruzando o rio).
+ */
+function CenaMargens({ cena, dados, passo }: { cena: Cena; dados: DadosTela; passo: number }) {
+  const m = dados.margens
+  if (!m) return null
+  const ordem = (cena.passos ?? []).slice(1).flatMap((p) => m.fazendas.filter((f) => f.cod === p.imovel))
+  const resto = m.fazendasAcimaDePasseio - ordem.length
+  const restoHa = m.semMataAcimaDePasseioHa - ordem.reduce((s, f) => s + f.semMataHa, 0)
+  const parte = parteDasFazendas(m)
+  return (
+    <>
+      <Bloco titulo="Margem de rio sem mata, acima dos passeios" cor={COR.mata} tom={cena.tom} ordem={0}>
+        <NumeroDoMes valor={num(m.semMataAcimaDePasseioHa)} zero={false} legenda="hectares" />
+        <p className="mt-3 text-xs text-muted-foreground">
+          Em {plural(m.fazendasAcimaDePasseio, "fazenda", "fazendas")}{parte ? `. ${parte}` : ""}
+        </p>
+        {m.travessiasAcimaDePasseio > 0 && (
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Estrada de terra cruza rio em {plural(m.travessiasAcimaDePasseio, "lugar", "lugares")} acima dos passeios
+          </p>
+        )}
+      </Bloco>
+      <ListaDeImoveis
+        titulo="Onde recompor a mata"
+        cor={COR.mata}
+        vazio={{ frase: "Nenhuma fazenda acima de passeio", apoio: "Segundo o Cadastro Ambiental Rural" }}
+        rodape={resto > 0 ? [`Mais ${plural(resto, "fazenda", "fazendas")}, com ${hectaresDaMargem(restoHa)}`] : []}
+        linhas={ordem.map((f, i) => {
+          const { frase, apoio } = fraseDaMargem(f)
+          return (
+            <LinhaImovel
+              key={f.cod}
+              numero={i + 1}
+              nome={nomeDaMargem(f)}
+              resumo={<><span className="tabular-nums">{num(f.semMataHa)}</span> {f.semMataHa === 1 ? "hectare" : "hectares"}</>}
+              larguraResumo="w-24"
+              ativa={passo === i + 1}
+              duracaoMs={(cena.passos?.[i + 1]?.segundos ?? 0) * 1000}
+              frase={frase}
+              apoio={apoio}
+              detalhe={
+                <ul className="mt-3 space-y-1.5">
+                  {notasDaMargem(f).map((n) => (
+                    <li key={n} className="flex items-center gap-2 text-sm leading-snug">
+                      <span aria-hidden className="h-1.5 w-1.5 flex-none rounded-full" style={{ background: COR.mata }} />
+                      {n}
+                    </li>
+                  ))}
+                </ul>
+              }
+            />
+          )
+        })}
+      />
+    </>
+  )
+}
+
 // ── Ações ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** a cor de cada prioridade, a mesma do ponto no mapa: imediata em vermelho, acompanhar em âmbar */
@@ -1009,6 +1075,7 @@ export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "dia", 
     case "focos": return <CenaFocos cena={cena} dados={dados} hoje={hoje} passo={passo} />
     case "desmatamento": return <CenaDesmatamento cena={cena} dados={dados} hoje={hoje} passo={passo} />
     case "rios": return <CenaRios cena={cena} dados={dados} hoje={hoje} passo={passo} />
+    case "margens": return <CenaMargens cena={cena} dados={dados} passo={passo} />
     case "acoes": return <CenaAcoes cena={cena} dados={dados} hoje={hoje} passo={passo} />
   }
 }
