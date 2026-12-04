@@ -110,7 +110,7 @@ describe("a cena dos rios", () => {
     const rios = b.cenas.find((c) => c.id === "rios")!
     expect(b.cenas[b.cenas.length - 1].id).toBe("rios")
     expect(rios.passos?.map((p) => p.imovel)).toEqual([null, "ana-66900000", "coleta-formoso"])
-    expect(rios.segundos).toBe(8 + 10 + 10)
+    expect(rios.segundos).toBe(8 + 16 + 16)
     expect(rios.tom).toBe("atencao")
     expect(b.manchetes.find((m) => m.assunto === "rios")?.frase).toBe("Rio Miranda: acima do normal para dezembro")
   })

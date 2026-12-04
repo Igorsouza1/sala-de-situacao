@@ -475,7 +475,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   // os rios: os pontos de medição na ordem dos passos da cena (é a ordem da lista e do número no mapa); o da vez acende no mapa
   const naCenaDosRios = atual?.id === "rios"
   const pontosRio = useMemo(
-    () => (dados ? pontosDosRios(dados.rios ?? [], dados.estacoes, hoje) : []),
+    () => (dados ? pontosDosRios(dados.rios ?? [], dados.estacoes, hoje, dados.formoso) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dados, minuto],
   )
@@ -494,7 +494,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     ? itensDaLegenda(
         dados.regiao.unidades.length > 0, (dados.linhasDosRios ?? []).length > 0,
         atual?.id === "focos" && focosMapa.length > 0, atual?.id === "desmatamento" && alertasMapa.length > 0,
-        !circulos || prioridadeDaCena ? null : modoClima,
+        !circulos || prioridadeDaCena || naCenaDosRios ? null : modoClima,
         imoveisDe && imoveisMapa.some((i) => i[imoveisDe]) ? imoveisDe : null,
         naChuva && fase === "nuvens" && sat ? sat.classes : [],
       )
@@ -1072,7 +1072,7 @@ function marcasDoMapa(
       ponto: e.ponto,
       // o círculo é a estação: o meio dele fica em cima do lugar dela
       ancora: "center",
-      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={acoes.naCena == null} />,
+      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={acoes.naCena == null && !rios.naCena} />,
     })
   }
   const chuva = dados.previsao?.chuva24h

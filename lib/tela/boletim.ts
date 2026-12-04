@@ -6,7 +6,7 @@ import { ptBR } from "date-fns/locale"
 import type { Geometry } from "geojson"
 import { aguaDaColeta, quando } from "@/components/situacao/estado"
 import type { LeituraNuvens } from "./nuvens"
-import { caixaDoPonto, pontosDosRios, type LinhaDeRio, type TelemetriaRio } from "./rios"
+import { caixaDoPonto, pontosDosRios, type FormosoTela, type LinhaDeRio, type TelemetriaRio } from "./rios"
 
 export type Tom = "ok" | "atencao" | "crit" | "neutro"
 export type Bbox = [number, number, number, number]
@@ -183,6 +183,8 @@ export interface DadosTela {
   estacoes: EstacaoTela[]
   /** o nível dos rios pela telemetria da ANA (o Miranda); vazia sem leitura */
   rios?: TelemetriaRio[]
+  /** o Formoso dia a dia (a planilha do Balneário Municipal) e o normal de cada mês; null sem a planilha */
+  formoso?: FormosoTela | null
   /** as linhas dos rios com medição, para o mapa acender o rio da vez; vazia sem a camada dos rios */
   linhasDosRios?: LinhaDeRio[]
   /** estações de tempo dentro do município; vazia sem a chave do Weather Underground ou sem estação ligada */
@@ -609,7 +611,7 @@ export const DIAS_FOCOS = 30
 /** quantos imóveis a cena aproxima, um de cada vez; os outros ficam contados numa linha (a TV não passa um minuto num assunto) */
 export const MAX_IMOVEIS_CENA = 4
 /** a visão dos 30 dias e cada imóvel aproximado, em segundos (dá tempo de o mapa voar, 2,4 s, e de ler o histórico) */
-export const SEGUNDOS_PASSO = { visao: 8, imovel: 9, rio: 10, imediata: 15, acompanhar: 10 } as const
+export const SEGUNDOS_PASSO = { visao: 8, imovel: 9, rio: 16, imediata: 15, acompanhar: 10 } as const
 
 /** um número por dia, de 30 dias atrás até hoje (31 traços: a janela inclui o dia de 30 dias atrás) */
 export function focosPorDia(focos: FocoTela[], hoje: Date): number[] {
@@ -1011,7 +1013,7 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
   const focos = estadoFocos(d.focos, hoje)
   const desm = estadoDesmatamento(d.alertas, hoje)
   // os rios: o nível do Miranda (telemetria) e as coletas; o pior com medida de agora vai para a abertura
-  const pontosRio = pontosDosRios(d.rios ?? [], d.estacoes, hoje)
+  const pontosRio = pontosDosRios(d.rios ?? [], d.estacoes, hoje, d.formoso)
   const rioPior = pontosRio.filter((p) => p.estado.recente).sort((a, b) => PESO[a.estado.tom] - PESO[b.estado.tom])
     .map((p) => ({ tom: p.estado.tom, titulo: p.titulo, frase: p.estado.frase }))[0]
 
@@ -1105,7 +1107,8 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
   // os rios (pedido: "uma visão tipo o zoom do desmatamento: status do Miranda, do Formoso, com o que tiver de dados"): a visão do
   // município com todos os pontos, depois o mapa aproxima o trecho de cada rio onde se mede. Aparece com uma medida de agora
   if (pontosRio.some((p) => p.estado.recente)) {
-    const comPonto = pontosRio.filter((p) => p.ponto)
+    // o ponto sem medida de agora (a Ponte do Cure sem coleta há meses) não ganha a vez no mapa: o painel diz desde quando
+    const comPonto = pontosRio.filter((p) => p.ponto && p.estado.recente)
     const passos: PassoCena[] = [
       { imovel: null, enquadrar: regiao, segundos: SEGUNDOS_PASSO.visao },
       ...comPonto.map((p) => ({ imovel: p.id, enquadrar: caixaDoPonto(p.ponto!), segundos: SEGUNDOS_PASSO.rio })),

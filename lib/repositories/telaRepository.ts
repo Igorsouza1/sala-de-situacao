@@ -2,7 +2,7 @@ import { db } from '@/db'
 import { sql } from 'drizzle-orm'
 import type { Geometry } from 'geojson'
 import type { AcaoTela, AlertaTela, Bbox, ClasseUnidade, EstacaoClima, EstacaoTela, FocoTela, ImovelTela, NuvensTela, UnidadeTela } from '@/lib/tela/boletim'
-import { DIAS_NIVEL, type LinhaDeRio, type TelemetriaRio } from '@/lib/tela/rios'
+import { DIAS_GRAFICO, type FaixaNormal, type FormosoTela, type LinhaDeRio, type TelemetriaRio } from '@/lib/tela/rios'
 
 // O que a tela (TV) precisa, numa leitura só. A tela mostra o MUNICÍPIO, não a região inteira: a região "Bonito e Rio da Prata"
 // soma a bacia do Rio da Prata, e a TV fica na sala do secretário de Bonito. A área é a camada da região com "município" e o nome
@@ -297,24 +297,69 @@ const TELEMETRIA_RIOS: { estacao: string; nome: string; onde: string; ponto: [nu
 ]
 
 /**
- * O nível dos rios pela telemetria da ANA (tela-rios-sync, migration 0021): a última leitura de cada hora dos últimos dias, da
- * mais velha para a mais nova. Estação sem leitura nenhuma fica de fora; sem a tabela, a consulta falha e a rota segue sem rios.
+ * O nível dos rios pela telemetria da ANA (tela-rios-sync, migration 0021), hora a hora no último mês, da mais velha para a mais
+ * nova: o nível e a vazão da última leitura da hora, a chuva somada na hora (a ANA manda a de cada 15 minutos). Estação sem
+ * leitura nenhuma fica de fora; sem a tabela, a consulta falha e a rota segue sem rios.
  */
 export async function lerRiosTela(): Promise<TelemetriaRio[]> {
-  const r = await db.execute<{ estacao: string; quando: string; cm: number; vazao: number | null }>(sql`
-    SELECT DISTINCT ON (estacao, date_trunc('hour', leitura_em)) estacao, leitura_em AS quando, nivel_cm AS cm, vazao_m3s AS vazao
+  const r = await db.execute<{ estacao: string; quando: string; cm: number | null; vazao: number | null; chuva: number | null }>(sql`
+    SELECT estacao, max(leitura_em) AS quando,
+      (array_agg(nivel_cm ORDER BY leitura_em DESC) FILTER (WHERE nivel_cm IS NOT NULL))[1] AS cm,
+      (array_agg(vazao_m3s ORDER BY leitura_em DESC) FILTER (WHERE vazao_m3s IS NOT NULL))[1] AS vazao,
+      sum(chuva_mm) AS chuva
     FROM monitoramento.tela_rio_leituras
-    WHERE leitura_em >= now() - make_interval(days => ${DIAS_NIVEL + 1}) AND nivel_cm IS NOT NULL
+    WHERE leitura_em >= now() - make_interval(days => ${DIAS_GRAFICO + 1})
       AND estacao IN (${sql.join(TELEMETRIA_RIOS.map((t) => sql`${t.estacao}`), sql`, `)})
-    ORDER BY estacao, date_trunc('hour', leitura_em), leitura_em DESC
+    GROUP BY estacao, date_trunc('hour', leitura_em)
   `)
+  const n = (v: number | null) => (v == null ? null : Number(v))
   return TELEMETRIA_RIOS.map((t) => ({
     ...t,
     leituras: r.rows
-      .filter((l) => l.estacao === t.estacao)
-      .map((l) => ({ quando: new Date(l.quando).toISOString(), cm: Number(l.cm), vazao: l.vazao == null ? null : Number(l.vazao) }))
+      .filter((l) => l.estacao === t.estacao && l.cm != null)
+      .map((l) => ({ quando: new Date(l.quando).toISOString(), cm: Number(l.cm), vazao: n(l.vazao), chuva: n(l.chuva) }))
       .sort((a, b) => a.quando.localeCompare(b.quando)),
   })).filter((t) => t.leituras.length > 0)
+}
+
+/**
+ * O Formoso dia a dia, da planilha do Balneário Municipal (formoso-sync, migration 0022): o último mês (transparência, régua,
+ * chuva e o que a equipe anotou) e o normal de cada mês. O normal vem de 2024 para cá: antes a régua era anotada em centímetros.
+ * Medida fora do que faz sentido (transparência de 15 m, régua em cm) fica de fora, como erro de digitação.
+ */
+export async function lerFormosoTela(organizationId: string): Promise<FormosoTela> {
+  const [dias, normal] = await Promise.all([
+    db.execute<{ data: string; t: number | null; n: number | null; c: number | null; obs: string | null }>(sql`
+      SELECT data::text AS data, secchi_vertical::float8 AS t, nivel_agua::float8 AS n, pluviometria::float8 AS c, observacao AS obs
+      FROM monitoramento.balneario_municipal
+      WHERE tenant_id = ${organizationId}::uuid
+        AND data >= (now() AT TIME ZONE 'America/Campo_Grande')::date - ${DIAS_GRAFICO + 1}::int
+      ORDER BY data
+    `),
+    db.execute<{ mes: number; t: number[] | null; n: number[] | null }>(sql`
+      SELECT extract(month FROM data)::int AS mes,
+        percentile_cont(ARRAY[0.1, 0.5, 0.9]) WITHIN GROUP (ORDER BY secchi_vertical::float8)
+          FILTER (WHERE secchi_vertical > 0 AND secchi_vertical <= 10) AS t,
+        percentile_cont(ARRAY[0.1, 0.5, 0.9]) WITHIN GROUP (ORDER BY nivel_agua::float8)
+          FILTER (WHERE nivel_agua > 0 AND nivel_agua < 5) AS n
+      FROM monitoramento.balneario_municipal
+      WHERE tenant_id = ${organizationId}::uuid AND data >= '2024-01-01'
+      GROUP BY 1
+    `),
+  ])
+  const ok = (v: number | null, max: number) => (v != null && Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= max ? Number(v) : null)
+  const faixa = (p: number[] | null): FaixaNormal | null => (p && p.length === 3 && p.every((v) => v != null) ? { p10: Number(p[0]), p50: Number(p[1]), p90: Number(p[2]) } : null)
+  const porMes = new Map(normal.rows.map((m) => [Number(m.mes) - 1, { transparencia: faixa(m.t), nivel: faixa(m.n) }]))
+  return {
+    dias: dias.rows.map((d) => ({
+      data: d.data,
+      transparencia: ok(d.t, 10),
+      nivel: ok(d.n, 5),
+      chuva: d.c == null || !Number.isFinite(Number(d.c)) || Number(d.c) < 0 ? null : Number(d.c),
+      observacao: d.obs?.trim() || null,
+    })),
+    normal: Array.from({ length: 12 }, (_, i) => porMes.get(i) ?? { transparencia: null, nivel: null }),
+  }
 }
 
 /**

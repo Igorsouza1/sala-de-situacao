@@ -1,9 +1,9 @@
 import { apiError, apiSuccess } from '@/lib/api/responses'
 import { resolveEnvironmentalReadScope } from '@/lib/api/environmental-read-scope'
-import { lerAcoesTela, lerAlertasTela, lerAreaTela, lerClimaTela, lerEstacoesTela, lerFocosTela, lerImoveisTela, lerLinhasDosRios, lerNuvensTela, lerRiosTela, lerUnidadesTela, lerVizinhosTela } from '@/lib/repositories/telaRepository'
+import { lerAcoesTela, lerAlertasTela, lerAreaTela, lerClimaTela, lerEstacoesTela, lerFocosTela, lerFormosoTela, lerImoveisTela, lerLinhasDosRios, lerNuvensTela, lerRiosTela, lerUnidadesTela, lerVizinhosTela } from '@/lib/repositories/telaRepository'
 import { buscarPrevisao } from '@/lib/tela/previsao'
 import { type AcaoTela, alertaDoMes, type DadosTela, EstacaoClima, NuvensTela, PrevisaoTela, UnidadeTela } from '@/lib/tela/boletim'
-import type { LinhaDeRio, TelemetriaRio } from '@/lib/tela/rios'
+import type { FormosoTela, LinhaDeRio, TelemetriaRio } from '@/lib/tela/rios'
 
 // GET /api/tela/boletim?regiao_id=N — tudo o que a tela (TV) mostra, numa resposta só: só a área do município da região. A TV monta as frases e as cenas
 // com a mesma regra pura (lib/tela/boletim.ts), para o "há 3 dias" andar com o relógio entre uma busca e outra.
@@ -20,7 +20,7 @@ export async function GET(request: Request) {
     const regiao = await lerAreaTela(regiaoId)
     if (!regiao) return apiError('Região não encontrada.', 404)
 
-    let [focos, imoveis, alertas, estacoes, previsao, clima, nuvens, vizinhos, unidades, rios, linhasDosRios, acoes] = await Promise.all([
+    let [focos, imoveis, alertas, estacoes, previsao, clima, nuvens, vizinhos, unidades, rios, linhasDosRios, acoes, formoso] = await Promise.all([
       lerFocosTela(regiaoId),
       // os imóveis completam as cenas dos focos e do desmatamento: com erro, elas mostram o que aconteceu sem eles e o resto vai
       lerImoveisTela(regiaoId).catch((error): { imoveis: []; focosDesde: null; desmatamentoDesde: null } => {
@@ -67,6 +67,11 @@ export async function GET(request: Request) {
         console.error('Ações da tela indisponíveis:', error)
         return []
       }),
+      // o Formoso dia a dia completa o ponto do balneário: com erro, ele fica com a última coleta, como antes
+      lerFormosoTela(regiao.organizationId).catch((error): FormosoTela | null => {
+        console.error('Formoso dia a dia indisponível:', error)
+        return null
+      }),
     ])
 
     // Só fora de produção (pedido: "em ambiente de teste coloca um aí só pra ver, que não funcione em produção"): sem alerta de
@@ -92,6 +97,7 @@ export async function GET(request: Request) {
       alertasDeExemplo,
       estacoes,
       rios,
+      formoso,
       linhasDosRios,
       clima,
       previsao,

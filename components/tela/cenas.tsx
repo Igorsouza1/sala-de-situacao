@@ -46,7 +46,8 @@ import {
   type Tom,
 } from "@/lib/tela/boletim"
 import type { ClasseChuva } from "@/lib/tela/nuvens"
-import { DIAS_NIVEL, metros, nivelDosDias, pontosDosRios, reguaDoMes, type PontoDeRio, type TelemetriaRio } from "@/lib/tela/rios"
+import { pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
+import { PainelDoRio } from "./grafico-do-rio"
 import { corDoClima } from "./cor-clima"
 
 // As cenas da tela como um boletim de TV, não como um painel de controle (pedido: "a sidebar está com cara de IA, pesada, confusa,
@@ -488,7 +489,7 @@ function PontasDosDias() {
  * em que o mapa passa por eles, com o número que levam no mapa. O da vez acende, abre com o histórico e enche o trilho; os outros
  * ficam numa linha, com o resumo à direita, na mesma coluna em todas as linhas (no da vez, "No mapa").
  */
-function LinhaImovel({ numero, nome, resumo, larguraResumo, ativa, duracaoMs, frase, apoio, detalhe }: {
+function LinhaImovel({ numero, nome, resumo, larguraResumo, ativa, duracaoMs, frase, apoio, detalhe, fechado = null }: {
   numero: number
   nome: string
   /** o que a linha apagada diz à direita: quantos focos, quantos hectares */
@@ -501,6 +502,8 @@ function LinhaImovel({ numero, nome, resumo, larguraResumo, ativa, duracaoMs, fr
   apoio: string | null
   /** o que só aparece na vez dele: o mês e o histórico */
   detalhe: React.ReactNode
+  /** o que a linha diz embaixo do nome enquanto nenhuma está aberta (a visão dos rios); some quando outra abre */
+  fechado?: React.ReactNode
 }) {
   return (
     <div className="relative pl-4">
@@ -514,6 +517,9 @@ function LinhaImovel({ numero, nome, resumo, larguraResumo, ativa, duracaoMs, fr
         <p className={`min-w-0 flex-1 truncate text-base font-semibold leading-tight transition-colors duration-500 ${ativa ? "text-foreground" : "text-foreground/60"}`}>{nome}</p>
         <DireitaDaLinha acesa={ativa} resumo={<span className="whitespace-nowrap text-xs text-muted-foreground">{resumo}</span>} className={`h-7 flex-none ${larguraResumo}`} />
       </div>
+      <Recolhe aberto={!ativa && fechado != null}>
+        <div className="pb-1 pl-[26px]">{fechado}</div>
+      </Recolhe>
       <Recolhe aberto={ativa}>
         {/* o texto aberto começa no eixo do nome, não no do número */}
         <div className="pb-1 pl-[26px] pt-1">
@@ -741,58 +747,6 @@ function CenaDesmatamento({ cena, dados, hoje, passo }: { cena: Cena; dados: Dad
   )
 }
 
-/**
- * o nível dos últimos dias, de hora em hora, com a linha do "normal" do mês (até onde ele chega em 9 de cada 10 dias): acima dela,
- * o rio está alto para a época. Onde a estação ficou sem mandar, a linha se interrompe (não inventa o que não foi medido)
- */
-function GraficoDoNivel({ t, hoje }: { t: TelemetriaRio; hoje: Date }) {
-  const pontos = nivelDosDias(t, hoje)
-  const r = reguaDoMes(hoje)
-  if (pontos.length < 2) return <p className="text-xs text-muted-foreground">Poucas leituras nos últimos dias</p>
-  const L = 240
-  const A = 56
-  const inicio = hoje.getTime() - DIAS_NIVEL * 86_400_000
-  const vMax = Math.max(r.p90, ...pontos.map((p) => p.cm)) * 1.08
-  const vMin = Math.min(r.p50, ...pontos.map((p) => p.cm)) * 0.85
-  const x = (iso: string) => ((new Date(iso).getTime() - inicio) / (hoje.getTime() - inicio)) * L
-  const y = (cm: number) => A - ((cm - vMin) / (vMax - vMin)) * A
-  // trechos contínuos: mais de 3 horas sem leitura corta a linha
-  const trechos: { quando: string; cm: number }[][] = []
-  pontos.forEach((p, i) => {
-    const antes = pontos[i - 1]
-    if (!antes || new Date(p.quando).getTime() - new Date(antes.quando).getTime() > 3 * 3_600_000) trechos.push([])
-    trechos[trechos.length - 1].push(p)
-  })
-  const linha = (tr: { quando: string; cm: number }[]) => tr.map((p, i) => `${i ? "L" : "M"}${x(p.quando).toFixed(1)},${y(p.cm).toFixed(1)}`).join("")
-  const area = (tr: { quando: string; cm: number }[]) => `${linha(tr)}L${x(tr[tr.length - 1].quando).toFixed(1)},${A}L${x(tr[0].quando).toFixed(1)},${A}Z`
-  const yNormal = y(r.p90)
-  return (
-    <div>
-      <div className="relative">
-        <svg viewBox={`0 0 ${L} ${A}`} preserveAspectRatio="none" className="block h-14 w-full overflow-visible" aria-hidden>
-          {trechos.map((tr, i) => (
-            <path key={`a${i}`} d={area(tr)} style={{ fill: "color-mix(in srgb, var(--color-water) 18%, transparent)" }} />
-          ))}
-          <line x1={0} x2={L} y1={yNormal} y2={yNormal} strokeDasharray="3 3" vectorEffect="non-scaling-stroke" style={{ stroke: "var(--color-muted-foreground)", strokeWidth: 1 }} />
-          {trechos.map((tr, i) => (
-            <path key={`l${i}`} d={linha(tr)} fill="none" vectorEffect="non-scaling-stroke" style={{ stroke: "var(--color-water)", strokeWidth: 2, strokeLinejoin: "round" }} />
-          ))}
-        </svg>
-        <span
-          className="absolute right-0 -translate-y-full pb-0.5 text-[10px] leading-none text-muted-foreground"
-          style={{ top: `${(yNormal / A) * 100}%` }}
-        >
-          Normal até {metros(r.p90)}
-        </span>
-      </div>
-      <div className="mt-1 flex justify-between text-[10px] leading-none text-muted-foreground" aria-hidden>
-        <span>Há {DIAS_NIVEL} dias</span>
-        <span>Agora</span>
-      </div>
-    </div>
-  )
-}
-
 /** a palavra curta do estado, com o ponto da cor (o tom é dito em cor e em palavra) */
 function ResumoDoRio({ p }: { p: PontoDeRio }) {
   return (
@@ -809,10 +763,13 @@ function ResumoDoRio({ p }: { p: PontoDeRio }) {
  * e a linha dele acende e abre aqui: o nível de hora em hora (a telemetria da ANA) ou a última coleta (turbidez, visibilidade).
  */
 function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; hoje: Date; passo: number }) {
-  const pontos = pontosDosRios(dados.rios ?? [], dados.estacoes, hoje)
-  // a ordem dos passos é a do mapa (e do número no mapa); quem não tem ponto vem no fim, sem passo
+  const pontos = pontosDosRios(dados.rios ?? [], dados.estacoes, hoje, dados.formoso)
+  // a ordem dos passos é a do mapa (e do número no mapa); quem tem medida de agora e não tem ponto vem no fim, sem passo
   const idsDosPassos = (cena.passos ?? []).slice(1).map((p) => p.imovel)
-  const daVez = [...idsDosPassos.flatMap((id) => pontos.filter((p) => p.id === id)), ...pontos.filter((p) => !idsDosPassos.includes(p.id))]
+  const recentes = pontos.filter((p) => p.estado.recente)
+  const daVez = [...idsDosPassos.flatMap((id) => recentes.filter((p) => p.id === id)), ...recentes.filter((p) => !idsDosPassos.includes(p.id))]
+  // o ponto sem medida de agora não ocupa uma linha dizendo "Sem coleta": uma nota embaixo diz desde quando
+  const parados = pontos.filter((p) => !p.estado.recente)
   return (
     <Bloco titulo="Rios agora" cor={COR.agua} tom={cena.tom} ordem={0}>
       <div className="space-y-3">
@@ -829,18 +786,32 @@ function CenaRios({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela; 
               duracaoMs={(cena.passos?.[indice + 1]?.segundos ?? 0) * 1000}
               frase={p.estado.frase}
               apoio={p.estado.apoio}
-              detalhe={
-                <div className="pt-3">
-                  {p.telemetria && <GraficoDoNivel t={p.telemetria} hoje={hoje} />}
-                  <p className={`text-[10px] leading-none text-muted-foreground ${p.telemetria ? "mt-2" : ""}`}>
-                    {p.telemetria ? `Medido na ${p.onde}, pela ANA, de 15 em 15 minutos` : `Coleta no ${p.onde}`}
-                  </p>
-                </div>
+              detalhe={<PainelDoRio p={p} hoje={hoje} />}
+              // na visão, cada rio diz como está numa linha (e o balneário, quando fechou ou reabriu)
+              fechado={
+                passo === 0 ? (
+                  <>
+                    <p className="text-sm leading-snug">{p.estado.frase}</p>
+                    {p.balneario && <p className="mt-0.5 text-xs text-muted-foreground">{p.balneario.frase}</p>}
+                  </>
+                ) : null
               }
             />
           )
         })}
       </div>
+      {parados.length > 0 && (
+        <div className="mt-5 space-y-1">
+          {parados.map((p) => {
+            const quando = p.estado.apoio ?? p.estado.frase
+            return (
+              <p key={p.id} className="text-xs text-muted-foreground">
+                {p.titulo}: {quando.charAt(0).toLowerCase() + quando.slice(1)}
+              </p>
+            )
+          })}
+        </div>
+      )}
     </Bloco>
   )
 }
