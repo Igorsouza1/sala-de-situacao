@@ -30,9 +30,11 @@ const DIA_MS = 86_400_000
 export const LARGURA_GRAFICO = 580
 const RESPIRO = 20
 const INTERNO = LARGURA_GRAFICO - 2 * RESPIRO
+/** a coluna da esquerda, onde a escala de cada linha é escrita com a unidade ("6 m", "40 mm") */
+const EIXO_Y = 44
 /** a calha da direita, onde o valor de hoje é escrito ao lado do ponto */
 const CALHA = 64
-const LARGURA_PLOT = INTERNO - CALHA
+const LARGURA_PLOT = INTERNO - EIXO_Y - CALHA
 
 interface Ponto { t: number; v: number }
 interface Faixa { t0: number; t1: number; de: number; ate: number }
@@ -47,6 +49,9 @@ interface LinhaDoGrafico {
   altura: number
   /** como o valor de hoje é escrito na calha */
   texto: (v: number) => string
+  /** a escala da esquerda: quanto vale 1 da medida na unidade escrita (o nível da ANA vem em cm e é escrito em m) */
+  fator: number
+  unidade: "m" | "mm"
   /** o que separa dois trechos da linha: mais que isso sem medida corta a linha */
   buraco: number
   /** a faixa do normal (1 em 10 dias abaixo, 1 em 10 acima), de mês em mês */
@@ -62,6 +67,8 @@ interface GraficoDoRio {
   fim: number
   fechados: { t0: number; t1: number; como: string }[]
   fonte: string
+  /** a hora da tela: a leitura de há pouco é "Agora" */
+  agora: number
 }
 
 const noMeioDoDia = (dia: string) => parseISO(`${dia}T12:00:00`).getTime()
@@ -107,11 +114,13 @@ function graficoDoMiranda(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
   const temChuva = chuva.some((d) => d.valor != null)
   const linhas: LinhaDoGrafico[] = [
     {
-      rotulo: "Nível do rio",
+      rotulo: "Nível do rio, em metros",
       tipo: "linha",
       pontos: nivel,
       altura: temChuva ? 200 : 260,
       texto: (v) => metros(v),
+      fator: 0.01,
+      unidade: "m",
       // a estação falha umas horas de vez em quando: só meio dia sem leitura corta a linha
       buraco: 12 * 3_600_000,
       faixas: faixasPorMes(dias, normalDoMiranda),
@@ -120,9 +129,9 @@ function graficoDoMiranda(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
     },
   ]
   if (temChuva) {
-    linhas.push({ rotulo: "Chuva por dia na estação", resumo: `${mm(somaDoPeriodo(chuva))} no período`, tipo: "barras", pontos: pontosDoDia(chuva), altura: 80, texto: mm, buraco: DIA_MS })
+    linhas.push({ rotulo: "Chuva na estação, em milímetros: uma coluna por dia", resumo: `${mm(somaDoPeriodo(chuva))} no período`, tipo: "barras", pontos: pontosDoDia(chuva), altura: 90, texto: mm, fator: 1, unidade: "mm", buraco: DIA_MS })
   }
-  return { titulo: `${p.titulo} ${periodo(dias)}`, linhas, inicio, fim: comecoDoDia(dias[dias.length - 1]) + DIA_MS, fechados: [], fonte: `Medido pela ANA na ${p.onde}, de 15 em 15 minutos` }
+  return { titulo: `${p.titulo} ${periodo(dias)}`, linhas, inicio, fim: comecoDoDia(dias[dias.length - 1]) + DIA_MS, fechados: [], fonte: `Medido pela ANA na ${p.onde}, de 15 em 15 minutos`, agora: hoje.getTime() }
 }
 
 /** o Rio Formoso pela planilha do balneário: a transparência e a régua com o normal do mês, e a chuva do pluviômetro */
@@ -136,16 +145,18 @@ function graficoDoFormoso(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
   const normal = (campo: "transparencia" | "nivel") => (dia: string) => normalDoFormoso(f, parseISO(`${dia}T12:00:00`))[campo]
   const todas: LinhaDoGrafico[] = [
     {
-      rotulo: "Transparência: até onde se vê o fundo",
+      rotulo: "Transparência, em metros: até onde se vê o fundo",
       tipo: "linha",
       pontos: pontosDoDia(transparencia),
       altura: 150,
       texto: (v) => metros(v * 100),
+      fator: 1,
+      unidade: "m",
       buraco: 2.5 * DIA_MS,
       faixas: faixasPorMes(dias, normal("transparencia")),
     },
-    { rotulo: "Régua do rio", tipo: "linha", pontos: pontosDoDia(nivel), altura: 84, texto: regua, buraco: 2.5 * DIA_MS, faixas: faixasPorMes(dias, normal("nivel")) },
-    { rotulo: "Chuva por dia", resumo: `${mm(somaDoPeriodo(chuva))} no período`, tipo: "barras", pontos: pontosDoDia(chuva), altura: 70, texto: mm, buraco: DIA_MS },
+    { rotulo: "Régua do rio, em metros", tipo: "linha", pontos: pontosDoDia(nivel), altura: 84, texto: regua, fator: 1, unidade: "m", buraco: 2.5 * DIA_MS, faixas: faixasPorMes(dias, normal("nivel")) },
+    { rotulo: "Chuva, em milímetros: uma coluna por dia", resumo: `${mm(somaDoPeriodo(chuva))} no período`, tipo: "barras", pontos: pontosDoDia(chuva), altura: 80, texto: mm, fator: 1, unidade: "mm", buraco: DIA_MS },
   ]
   const linhas = todas.filter((l) => l.pontos.length > 0)
   if (linhas.length === 0) return null
@@ -156,6 +167,7 @@ function graficoDoFormoso(p: PontoDeRio, hoje: Date): GraficoDoRio | null {
     fim: comecoDoDia(dias[dias.length - 1]) + DIA_MS,
     fechados: diasFechados(f, hoje).map((x) => ({ t0: comecoDoDia(x.de), t1: comecoDoDia(x.ate) + DIA_MS, como: x.como })),
     fonte: "Anotado todo dia pela equipe do Balneário Municipal",
+    agora: hoje.getTime(),
   }
 }
 
@@ -234,6 +246,20 @@ const AGUA = "var(--color-water)"
 /** a posição de um instante na largura do desenho */
 const xDe = (g: GraficoDoRio) => (t: number) => ((t - g.inicio) / (g.fim - g.inicio)) * LARGURA_PLOT
 
+/** a escala da esquerda: o menor passo redondo que dá no máximo 4 marcas entre `de` e `ate` (na unidade escrita) */
+function marcasDaEscala(de: number, ate: number): { valores: number[]; casas: number } {
+  const passos = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000]
+  for (const p of passos) {
+    const i0 = Math.ceil(de / p - 1e-9)
+    const n = Math.floor(ate / p + 1e-9) - i0 + 1
+    if (n <= 4) {
+      const casas = p >= 1 ? 0 : Number.isInteger(Math.round(p * 1000) / 100) ? 1 : 2
+      return { valores: Array.from({ length: Math.max(0, n) }, (_, i) => Number(((i0 + i) * p).toFixed(6))), casas }
+    }
+  }
+  return { valores: [], casas: 0 }
+}
+
 /** as semanas para trás a partir de hoje: as datas do eixo e as linhas finas atrás do desenho */
 function semanas(g: GraficoDoRio): number[] {
   const out: number[] = []
@@ -247,6 +273,7 @@ function Eixo({ g }: { g: GraficoDoRio }) {
   const marcas = semanas(g)
   return (
     <svg width={INTERNO} height={20} className="mt-1.5 block overflow-visible" aria-hidden>
+      <g transform={`translate(${EIXO_Y},0)`}>
       {marcas.map((t, i) => (
         <text
           key={t}
@@ -258,6 +285,7 @@ function Eixo({ g }: { g: GraficoDoRio }) {
           {i === 0 ? "Hoje" : diaCurto(t)}
         </text>
       ))}
+      </g>
     </svg>
   )
 }
@@ -272,7 +300,8 @@ function LinhaDoRio({ l, g, ordem }: { l: LinhaDoGrafico; g: GraficoDoRio; ordem
   const min = l.tipo === "barras" ? 0 : Math.min(...valores)
   const faixa = max - min || 1
   // em cima sobra lugar para o rótulo do pico; embaixo, um respiro para a linha não encostar no chão
-  const teto = l.tipo === "barras" ? max * 1.05 : max + faixa * (l.pico ? 0.22 : 0.08)
+  // nas barras, a maior leva o valor escrito em cima: sobra lugar para ele
+  const teto = l.tipo === "barras" ? max * 1.22 : max + faixa * (l.pico ? 0.22 : 0.08)
   const chao = l.tipo === "barras" ? 0 : min - faixa * 0.08
   const y = (v: number) => A - ((v - chao) / (teto - chao)) * A
   const atraso = reduzir ? 0 : 0.2 + ordem * 0.15
@@ -286,18 +315,35 @@ function LinhaDoRio({ l, g, ordem }: { l: LinhaDoGrafico; g: GraficoDoRio; ordem
   const caminho = (tr: Ponto[]) => tr.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join("")
   const ultimo = l.pontos[l.pontos.length - 1]
   const hojeComeca = g.fim - DIA_MS
-  // o valor de hoje: o último ponto, se ele é de hoje (a coleta de ontem não é escrita como se fosse de hoje)
-  const deHoje = ultimo && ultimo.t >= hojeComeca ? ultimo : null
+  // o último valor e de quando ele é: a leitura de até 3 horas é "Agora"; senão "Hoje" ou "Ontem" (a coleta de ontem não é
+  // escrita como se fosse de hoje); mais velho que ontem, a calha fica vazia
+  const quando = !ultimo ? null
+    : l.tipo === "linha" && g.agora - ultimo.t <= 3 * 3_600_000 ? "Agora"
+      : ultimo.t >= hojeComeca ? "Hoje"
+        : ultimo.t >= hojeComeca - DIA_MS ? "Ontem" : null
+  const ultimoValor = quando ? ultimo : null
   const larguraBarra = Math.max(3, (DIA_MS / (g.fim - g.inicio)) * LARGURA_PLOT * 0.66)
-  const yTexto = (v: number) => Math.min(A - 2, Math.max(12, y(v) + 5))
+  // o valor de hoje e, em cima dele, a palavra "Hoje"
+  const yTexto = (v: number) => Math.min(A - 2, Math.max(26, y(v) + 5))
+  const escala = marcasDaEscala(chao * l.fator, teto * l.fator)
+  const daEscala = (v: number) => `${v.toLocaleString("pt-BR", { minimumFractionDigits: escala.casas, maximumFractionDigits: escala.casas })} ${l.unidade}`
+  // a coluna mais alta da chuva, com o valor escrito em cima (o resto se lê pela escala)
+  const maiorBarra = l.tipo === "barras" ? l.pontos.reduce<Ponto | null>((m, p) => (p.v > 0 && (!m || p.v > m.v) ? p : m), null) : null
 
   return (
     <div>
       <p className="text-[13px] leading-none">
-        <span className="font-medium text-muted-foreground">{l.rotulo}</span>
+        <span className="font-medium text-foreground">{l.rotulo}</span>
         {l.resumo && <span className="text-muted-foreground"> · {l.resumo}</span>}
       </p>
-      <svg width={INTERNO} height={A} className="mt-2 block overflow-visible" aria-hidden>
+      <svg width={INTERNO} height={A} className="mt-2.5 block overflow-visible" aria-hidden>
+        {/* a escala, com a unidade, na coluna da esquerda */}
+        {escala.valores.map((v) => (
+          <text key={`e${v}`} x={EIXO_Y - 8} y={y(v / l.fator) + 4} textAnchor="end" style={{ fontSize: 11, fill: "var(--color-muted-foreground)" }}>
+            {daEscala(v)}
+          </text>
+        ))}
+        <g transform={`translate(${EIXO_Y},0)`}>
         {/* hoje: a última coluna, num azul bem leve, em todas as linhas */}
         <rect x={x(hojeComeca)} y={0} width={LARGURA_PLOT - x(hojeComeca)} height={A} style={{ fill: FUNDO_HOJE }} />
         {g.fechados.map((f, i) => (
@@ -305,6 +351,9 @@ function LinhaDoRio({ l, g, ordem }: { l: LinhaDoGrafico; g: GraficoDoRio; ordem
         ))}
         {semanas(g).slice(1).map((t) => (
           <line key={t} x1={x(t)} x2={x(t)} y1={0} y2={A} style={{ stroke: "var(--color-border)", strokeWidth: 1 }} />
+        ))}
+        {escala.valores.map((v) => (
+          <line key={`g${v}`} x1={0} x2={LARGURA_PLOT} y1={y(v / l.fator)} y2={y(v / l.fator)} strokeDasharray="2 4" style={{ stroke: "var(--color-border)", strokeWidth: 1 }} />
         ))}
         {(l.faixas ?? []).map((f, i) => (
           <rect key={`n${i}`} x={x(f.t0)} y={y(f.ate)} width={Math.max(1, x(f.t1) - x(f.t0))} height={Math.max(1, y(f.de) - y(f.ate))} style={{ fill: FUNDO_NORMAL }} />
@@ -368,15 +417,32 @@ function LinhaDoRio({ l, g, ordem }: { l: LinhaDoGrafico; g: GraficoDoRio; ordem
             </text>
           </motion.g>
         )}
-        {/* hoje: o ponto no fim da linha (ou a barra de hoje) e o valor escrito na calha, ao lado dele */}
-        {deHoje && (
+        {maiorBarra && maiorBarra !== ultimoValor && (
+          <motion.text
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.3, delay: atraso + 0.6 }}
+            x={x(maiorBarra.t)}
+            y={y(maiorBarra.v) - 5}
+            textAnchor={x(maiorBarra.t) < 16 ? "start" : "middle"}
+            style={{ fontSize: 11, fontWeight: 500, fill: "var(--color-muted-foreground)" }}
+          >
+            {l.texto(maiorBarra.v)}
+          </motion.text>
+        )}
+        {/* hoje: o ponto no fim da linha (ou a barra de hoje) e o valor escrito na calha, ao lado dele, com "Hoje" em cima */}
+        {ultimoValor && (
           <motion.g initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3, delay: atraso + 0.9 }}>
-            {l.tipo === "linha" && <circle cx={x(deHoje.t)} cy={y(deHoje.v)} r={5} style={{ fill: AGUA, stroke: "var(--color-card)", strokeWidth: 2 }} />}
-            <text x={LARGURA_PLOT + 10} y={yTexto(deHoje.v)} style={{ fontSize: 15, fontWeight: 600, fill: "var(--color-foreground)" }}>
-              {l.texto(deHoje.v)}
+            {l.tipo === "linha" && <circle cx={x(ultimoValor.t)} cy={y(ultimoValor.v)} r={5} style={{ fill: AGUA, stroke: "var(--color-card)", strokeWidth: 2 }} />}
+            <text x={LARGURA_PLOT + 10} y={yTexto(ultimoValor.v) - 17} style={{ fontSize: 11, fontWeight: 600, fill: "var(--color-primary)" }}>
+              {quando}
+            </text>
+            <text x={LARGURA_PLOT + 10} y={yTexto(ultimoValor.v)} style={{ fontSize: 15, fontWeight: 600, fill: "var(--color-foreground)" }}>
+              {l.texto(ultimoValor.v)}
             </text>
           </motion.g>
         )}
+        </g>
       </svg>
     </div>
   )
