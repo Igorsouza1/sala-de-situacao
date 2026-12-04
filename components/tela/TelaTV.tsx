@@ -416,7 +416,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     ? itensDaLegenda(
         dados.regiao.unidades.length > 0, (dados.linhasDosRios ?? []).length > 0,
         atual?.id === "focos" && focosMapa.length > 0, atual?.id === "desmatamento" && alertasMapa.length > 0,
-        modoClima === "temperatura" && marcas.some((m) => m.id.startsWith("clima-")),
+        modoClima === "temperatura" && !prioridadeDaCena && marcas.some((m) => m.id.startsWith("clima-")),
         imoveisDe && imoveisMapa.some((i) => i[imoveisDe]) ? imoveisDe : null,
       )
     : []
@@ -676,7 +676,7 @@ function PontoDaAcao({ cor, visivel, daVez, escala }: { cor: string; visivel: bo
 function AvisoDeTeste({ seguro, cena, parte, parado }: { seguro: Medida["seguro"]; cena: string; parte: string | null; parado: boolean }) {
   return (
     <div
-      className="absolute flex items-center gap-2 rounded-md bg-card/90 px-2.5 py-1.5 text-[10px] leading-tight text-muted-foreground shadow-control backdrop-blur-sm"
+      className="absolute flex items-center gap-2 rounded-md bg-card/90 px-2.5 py-1.5 text-[10px] leading-tight text-muted-foreground shadow-control"
       style={{ top: MARGEM + seguro.y, right: MARGEM + seguro.direita }}
     >
       <span aria-hidden className="h-1.5 w-1.5 flex-none rounded-full transition-colors duration-300" style={{ background: parado ? TOM_COR.atencao : TOM_COR.ok }} />
@@ -743,8 +743,9 @@ function Dock({ cenas, indice, seguro }: { cenas: Cena[]; indice: number; seguro
                 key={`enche-${indice}`}
                 aria-hidden
                 className="absolute bottom-0 left-0 h-px w-full origin-left bg-primary"
-                initial={{ scaleX: 0 }}
-                animate={{ scaleX: 1 }}
+                // `transform` inteiro, não `scaleX`: assim o navegador anima sozinho, fora do JavaScript, a cena toda
+                initial={{ transform: "scaleX(0)" }}
+                animate={{ transform: "scaleX(1)" }}
                 transition={{ duration: c.segundos, ease: "linear" }}
               />
             )}
@@ -803,7 +804,7 @@ function NumeroDeChuva({ valor, unidade }: { valor: number | null; unidade: stri
  * chuva, azul mais intenso. Número em Plex Sans seminegrito, não em mono: sozinho num selo ele não alinha com nada, e a mono
  * (larga, com serifa no 1) ficava espremida no círculo (DESIGN.md 5, exceção). Na troca de cena o número faz crossfade e a cor desliza, sem piscar (DESIGN.md 8.1).
  */
-function CirculoClima({ estacao: e, modo, escala }: { estacao: EstacaoClima; modo: ModoClima; escala: number }) {
+function CirculoClima({ estacao: e, modo, escala, visivel = true }: { estacao: EstacaoClima; modo: ModoClima; escala: number; visivel?: boolean }) {
   const reduzir = useReducedMotion()
   const { fundo, textoClaro } =
     modo === "chuva" ? corDoClima(intensidadeChuva(e.chuva24h), "var(--color-water)")
@@ -818,7 +819,14 @@ function CirculoClima({ estacao: e, modo, escala }: { estacao: EstacaoClima; mod
     <span className="text-[11px] font-semibold tabular-nums leading-none tracking-tight">{e.temperatura != null ? `${Math.round(e.temperatura)}°` : "–"}</span>
   )
   return (
-    <div style={{ zoom: escala }} className="relative">
+    // nas cenas das ações o círculo encolhe e sai (cobria os pontos das ações, e a temperatura não diz nada ali); volta crescendo
+    <motion.div
+      style={{ zoom: escala }}
+      className="relative"
+      initial={false}
+      animate={visivel ? { opacity: 1, scale: 1 } : { opacity: 0, scale: reduzir ? 1 : 0.6 }}
+      transition={{ duration: 0.5, ease: [0.2, 0.8, 0.2, 1] }}
+    >
       <div
         className={`relative h-7 w-7 rounded-full shadow-control ring-2 ring-card transition-[background-color,color] duration-700 ease-out ${textoClaro ? "text-card" : "text-foreground"}`}
         style={{ background: fundo }}
@@ -836,7 +844,7 @@ function CirculoClima({ estacao: e, modo, escala }: { estacao: EstacaoClima; mod
           </motion.span>
         </AnimatePresence>
       </div>
-    </div>
+    </motion.div>
   )
 }
 
@@ -958,7 +966,7 @@ function marcasDoMapa(
       ponto: e.ponto,
       // o círculo é a estação: o meio dele fica em cima do lugar dela
       ancora: "center",
-      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} />,
+      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={acoes.naCena == null} />,
     })
   }
   const chuva = dados.previsao?.chuva24h
@@ -1063,7 +1071,8 @@ function Amostra({ item }: { item: ItemLegenda }) {
  */
 function Legenda({ itens, seguro }: { itens: ItemLegenda[]; seguro: Medida["seguro"] }) {
   return (
-    <div className="absolute rounded-lg bg-card/60 px-2 py-1.5 shadow-control backdrop-blur-sm" style={{ right: MARGEM + seguro.direita, bottom: MARGEM + 16 + seguro.y }}>
+    // sem desfoque por trás: em cima do mapa, que se redesenha a cada quadro do voo, o desfoque seria refeito a cada quadro pela TV
+    <div className="absolute rounded-lg bg-card/80 px-2 py-1.5 shadow-control" style={{ right: MARGEM + seguro.direita, bottom: MARGEM + 16 + seguro.y }}>
       <ul className="space-y-0.5">
         {itens.map((i) => (
           <li key={i} className="flex items-center gap-1.5 text-[10px] leading-tight text-muted-foreground">
