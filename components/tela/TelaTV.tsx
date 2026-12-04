@@ -78,11 +78,22 @@ type Carga =
   | { estado: "erro" }
   | { estado: "pronto"; dados: DadosTela }
 
+const GUARDADO_BOLETIM = "tela-boletim"
+
 function useBoletim(regiaoId: number): Carga {
   const [carga, setCarga] = useState<Carga>({ estado: "carregando" })
   useEffect(() => {
     let vivo = true
     let espera: ReturnType<typeof setTimeout>
+    // o último boletim fica guardado na TV: depois de recarregar (a cada 6 horas), a tela volta na hora com ele enquanto o novo
+    // chega, em vez de ficar minutos em "Preparando o boletim". Só se ainda vale (desatualizado): o velho não aparece como de agora
+    const guardado = `${GUARDADO_BOLETIM}:${regiaoId}`
+    try {
+      const dados = JSON.parse(localStorage.getItem(guardado) ?? "null") as DadosTela | null
+      if (dados?.geradoEm && !desatualizado(dados.geradoEm)) setCarga({ estado: "pronto", dados })
+    } catch {
+      // guardado estragado ou sem espaço: espera o boletim novo, como antes
+    }
     const buscar = async () => {
       try {
         const r = await fetch(`/api/tela/boletim?regiao_id=${regiaoId}`, { cache: "no-store" })
@@ -90,6 +101,11 @@ function useBoletim(regiaoId: number): Carga {
         if (!r.ok || !json?.success) throw new Error(String(r.status))
         if (!vivo) return
         setCarga({ estado: "pronto", dados: json.data as DadosTela })
+        try {
+          localStorage.setItem(guardado, JSON.stringify(json.data))
+        } catch {
+          // sem espaço: a próxima recarga só espera, como antes
+        }
         espera = setTimeout(buscar, BUSCA_MS)
       } catch {
         if (!vivo) return
@@ -698,8 +714,9 @@ function FotoDaAcao({ acao, todas, hoje, esquerda, cima, baixo }: {
                   Não conseguimos carregar a foto deste lugar
                 </div>
               ) : f ? (
+                // a foto (até 1600 px) é aberta fora da linha principal: a troca de foto não trava o voo do mapa
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={url} alt={acao.oQueSeVe} className="h-full w-full object-cover" />
+                <img src={url} alt={acao.oQueSeVe} decoding="async" className="h-full w-full object-cover" />
               ) : (
                 <Skeleton className="h-full w-full rounded-none" />
               )}
