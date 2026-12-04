@@ -31,7 +31,7 @@ import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia, type ClasseChuva } from 
 import { chuva24hNaEstacao, pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
 import { previsaoDoTurvamento } from "@/lib/tela/turvamento"
 import { MapaTela, OPACIDADE_MARGEM, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type MargemMapa, type Marca, type NuvensMapa } from "./mapa-tela"
-import { nomeDaMargem, pontoDaMargem } from "@/lib/tela/margens"
+import { nomeCurtoDaMargem, oQueAFazendaMostra, pontoDaMargem } from "@/lib/tela/margens"
 import { GraficoNoMapa, LARGURA_GRAFICO, graficoDoRio } from "./grafico-do-rio"
 import { CorpoDaCena, ETAPA_MS, ICONE_CENA, type FaseChuva, type SateliteDaCena } from "./cenas"
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
@@ -193,7 +193,7 @@ function useMedida(): Medida {
  * - O mapa fica em `window.__mapaTela`, para olhar pelo console.
  * A TV de verdade abre sem `?teste`; nela o controle remoto do Fire TV e o teclado também passam, voltam e pausam.
  */
-const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios", "acoes"]
+const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios", "margens", "acoes"]
 const GUARDADO_TESTE = "tela-teste"
 
 interface PedidoTeste {
@@ -1074,16 +1074,17 @@ function marcasDoMapa(
     const daVez = margens.naCena && margens.daVez === cod
     marcas.push({
       id: `margem-${cod}`,
-      ponto: pontoDaMargem(f),
+      ponto: f.centro ?? pontoDaMargem(f),
       ancora: "center",
       conteudo: <NumeroDoImovel numero={i + 1} visivel={margens.naCena && !margens.daVez} escala={escala} />,
     })
     marcas.push({
       id: `margem-nome-${cod}`,
-      ponto: [(f.caixa[0] + f.caixa[2]) / 2, f.caixa[3]],
+      // o nome vai em cima de tudo o que a vez mostra (as margens e as travessias): não cobre nenhum deles
+      ponto: ((c) => [(c[0] + c[2]) / 2, c[3]] as [number, number])(oQueAFazendaMostra(f)),
       ancora: "bottom",
-      deslocar: [0, -10],
-      conteudo: <NomeDoImovel numero={i + 1} nome={nomeDaMargem(f)} visivel={daVez} escala={escala} />,
+      deslocar: [0, -18],
+      conteudo: <NomeDoImovel numero={i + 1} nome={nomeCurtoDaMargem(f, 40)} visivel={daVez} escala={escala} />,
     })
     f.travessias.forEach((ponto, k) => {
       marcas.push({ id: `margem-travessia-${cod}-${k}`, ponto, ancora: "center", conteudo: <PontoDaTravessia visivel={daVez} escala={escala} /> })
@@ -1156,7 +1157,7 @@ function marcasDoMapa(
       ponto: e.ponto,
       // o círculo é a estação: o meio dele fica em cima do lugar dela
       ancora: "center",
-      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={!acoes.naCena && !rios.naCena} />,
+      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={!acoes.naCena && !rios.naCena && !margens.naCena} />,
     })
   }
   // a estação da ANA no Miranda também tem pluviômetro: na cena da chuva ela entra com as do tempo (pedido), só com a chuva

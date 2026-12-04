@@ -27,6 +27,8 @@ export interface FazendaDaMargem {
   caixa: Bbox
   /** o contorno da fazenda, simplificado */
   contorno: Geometry | null
+  /** um ponto dentro da fazenda, para o número dela no mapa [lon, lat] */
+  centro: [number, number] | null
   /** onde a estrada de terra cruza o rio dentro da fazenda, acima de algum passeio [lon, lat] */
   travessias: [number, number][]
   /** as margens sem mata */
@@ -73,6 +75,17 @@ export function nomeDaMargem(f: Pick<FazendaDaMargem, "nome">): string {
   return palavras.join(" ").replace(/^Faz\. /, "Fazenda ")
 }
 
+/**
+ * o nome curto, para a lista do painel: o CAR junta imóveis num nome só ("Fazenda Varjão e Fazenda Santa Terezinha", "Faz. Cedro,
+ * Faz. Jatobá e Parte Faz. Santa Marta"), que não cabe numa linha. A lista fica com o primeiro; o mapa mostra o nome inteiro
+ */
+export function nomeCurtoDaMargem(f: Pick<FazendaDaMargem, "nome">, caber = 26): string {
+  const nome = nomeDaMargem(f)
+  if (nome.length <= caber) return nome
+  const primeiro = nome.split(/,\s*|\s+e\s+/)[0].trim()
+  return primeiro.length >= 8 ? primeiro : nome
+}
+
 /** o nome do passeio sem o parêntese: "Refúgio da Barra (Barra do Sucuri)" vira "Refúgio da Barra" */
 export const nomeDoPasseio = (nome: string) => nome.replace(/\s*\(.*?\)\s*/g, " ").trim()
 
@@ -91,7 +104,7 @@ const hectares = (v: number) => `${v.toLocaleString("pt-BR", { maximumFractionDi
 
 /** a frase da fazenda aberta (para onde a terra desce) e o apoio (o passeio que fica rio abaixo) */
 export function fraseDaMargem(f: FazendaDaMargem): { frase: string; apoio: string | null } {
-  const frase = f.rio ? `A terra daqui desce para o ${f.rio}` : "A terra daqui desce para um passeio"
+  const frase = f.rio ? `A terra desce para o ${f.rio}` : "A terra desce para um passeio"
   if (!f.passeios.length) return { frase, apoio: null }
   const primeiro = nomeDoPasseio(f.passeios[0])
   const mais = f.passeios.length - 1
@@ -123,15 +136,31 @@ export function caixaDaMargem([x0, y0, x1, y1]: Bbox, fracao = 0.3, minimo = 0.0
   return [x0 - f, y0 - f, x1 + f, y1 + f]
 }
 
+/** o que a vez da fazenda mostra: as margens sem mata e os lugares onde a estrada de terra cruza o rio (a nota fala deles) */
+export function oQueAFazendaMostra(f: Pick<FazendaDaMargem, "caixa" | "travessias">): Bbox {
+  const [x0, y0, x1, y1] = f.caixa
+  const xs = f.travessias.map((t) => t[0])
+  const ys = f.travessias.map((t) => t[1])
+  return [Math.min(x0, ...xs), Math.min(y0, ...ys), Math.max(x1, ...xs), Math.max(y1, ...ys)]
+}
+
+/** o enquadramento da vez da fazenda: o que ela mostra, com folga */
+export const caixaDaFazenda = (f: Pick<FazendaDaMargem, "caixa" | "travessias">): Bbox => caixaDaMargem(oQueAFazendaMostra(f))
+
 /**
  * a cena das margens: a visão do município com todas as margens da volta e depois uma fazenda de cada vez. Sem arquivo ou sem
  * fazenda acima de passeio, não há cena
  */
 export function cenaDasMargens(m: MargensTela | null | undefined, regiao: Bbox): Cena | null {
   if (!m || !m.fazendas.length) return null
+  // a visão enquadra as fazendas da volta, não o município inteiro: as margens são faixas de uns 30 m, que de longe somem
+  const caixas = m.fazendas.map(caixaDaFazenda)
+  const visao: Bbox = caixas.length
+    ? [Math.min(...caixas.map((c) => c[0])), Math.min(...caixas.map((c) => c[1])), Math.max(...caixas.map((c) => c[2])), Math.max(...caixas.map((c) => c[3]))]
+    : regiao
   const passos: PassoCena[] = [
-    { imovel: null, enquadrar: regiao, segundos: SEGUNDOS_MARGEM.visao },
-    ...m.fazendas.map((f) => ({ imovel: f.cod, enquadrar: caixaDaMargem(f.caixa), segundos: SEGUNDOS_MARGEM.fazenda })),
+    { imovel: null, enquadrar: visao, segundos: SEGUNDOS_MARGEM.visao },
+    ...m.fazendas.map((f) => ({ imovel: f.cod, enquadrar: caixaDaFazenda(f), segundos: SEGUNDOS_MARGEM.fazenda })),
   ]
   return {
     id: "margens",
@@ -140,7 +169,7 @@ export function cenaDasMargens(m: MargensTela | null | undefined, regiao: Bbox):
     frase: `${hectares(m.semMataAcimaDePasseioHa)} de margem sem mata acima dos passeios`,
     fonte: "Cadastro Ambiental Rural e rios da ANA",
     linhas: [],
-    enquadrar: regiao,
+    enquadrar: visao,
     segundos: passos.reduce((s, p) => s + p.segundos, 0),
     passos,
   }

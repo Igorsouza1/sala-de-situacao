@@ -470,7 +470,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
         type: "line",
         source: "margens",
         layout: { "line-join": "round" },
-        paint: { "line-color": c.warn, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 3, 14, 1.5], "line-opacity": 0, "line-opacity-transition": trocaMargem },
+        paint: { "line-color": c.warn, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 4, 12, 2.5, 14, 1.5], "line-opacity": 0, "line-opacity-transition": trocaMargem },
       })
       m.addLayer({ id: "rios", type: "line", source: "fundo", filter: daCamada("rios"), layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.aguaClara, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2.2, 14, 3.5], "line-opacity": 0.9 } })
       m.addLayer({ id: "rio-aceso-fio", type: "line", source: "fundo", filter: soNenhum, layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.card, "line-width": 8, "line-opacity": 0, "line-opacity-transition": trocaRio } })

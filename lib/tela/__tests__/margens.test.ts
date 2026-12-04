@@ -1,8 +1,10 @@
 import type { Bbox } from "../boletim"
 import {
+  caixaDaFazenda,
   caixaDaMargem,
   cenaDasMargens,
   fraseDaMargem,
+  nomeCurtoDaMargem,
   nomeDaMargem,
   nomeDoPasseio,
   notasDaMargem,
@@ -24,6 +26,7 @@ const fazenda = (o: Partial<FazendaDaMargem> = {}): FazendaDaMargem => ({
   passeios: ["Balneário Municipal de Bonito"],
   caixa: [-56.5, -21.1, -56.4, -21.0],
   contorno: null,
+  centro: null,
   travessias: [],
   areas: { type: "MultiPolygon", coordinates: [[[[-56.5, -21.1], [-56.4, -21.1], [-56.4, -21.0], [-56.5, -21.1]]]] },
   ...o,
@@ -52,6 +55,12 @@ describe("nome da fazenda", () => {
     expect(nomeDaMargem({ nome: "Fazenda Vale Do Formoso" })).toBe("Fazenda Vale do Formoso")
   })
 
+  it("na lista, o nome longo fica com o primeiro imóvel", () => {
+    expect(nomeCurtoDaMargem({ nome: "Fazenda Varjão E Fazenda Santa Terezinha" })).toBe("Fazenda Varjão")
+    expect(nomeCurtoDaMargem({ nome: "Faz. Cedro, Faz. Jatobá E Parte Faz. Santa Marta" })).toBe("Fazenda Cedro")
+    expect(nomeCurtoDaMargem({ nome: "Fazenda Ouro Fino" })).toBe("Fazenda Ouro Fino")
+  })
+
   it("sem nome, diz que não tem", () => {
     expect(nomeDaMargem({ nome: null })).toBe("Fazenda sem nome")
     expect(nomeDaMargem({ nome: "  " })).toBe("Fazenda sem nome")
@@ -65,7 +74,7 @@ describe("nome da fazenda", () => {
 
 describe("frases da fazenda", () => {
   it("diz para onde a terra desce e o passeio mais perto rio abaixo", () => {
-    expect(fraseDaMargem(fazenda())).toEqual({ frase: "A terra daqui desce para o Rio Formoso", apoio: "Rio abaixo: Balneário Municipal de Bonito" })
+    expect(fraseDaMargem(fazenda())).toEqual({ frase: "A terra desce para o Rio Formoso", apoio: "Rio abaixo: Balneário Municipal de Bonito" })
     expect(fraseDaMargem(fazenda({ passeios: ["Praia da Figueira", "Refúgio da Barra (Barra do Sucuri)", "Bosque das Águas"] })).apoio).toBe(
       "Rio abaixo: Praia da Figueira e mais 2 passeios",
     )
@@ -113,7 +122,8 @@ describe("a cena", () => {
     expect(c.tom).toBe("atencao")
     expect(c.frase).toBe("140 hectares de margem sem mata acima dos passeios")
     expect(c.passos!.map((p) => p.imovel)).toEqual([null, "A", "B"])
-    expect(c.passos![0].enquadrar).toEqual(REGIAO)
+    // a visão enquadra as fazendas, não o município inteiro
+    expect(c.passos![0].enquadrar).toEqual(caixaDaMargem(fazenda().caixa))
     expect(c.segundos).toBe(c.passos!.reduce((s, p) => s + p.segundos, 0))
   })
 
@@ -121,6 +131,13 @@ describe("a cena", () => {
     const [x0, y0, x1, y1] = caixaDaMargem([-56.5, -21.1, -56.4999, -21.0999])
     expect(x1 - x0).toBeCloseTo(0.0121, 4)
     expect(y1 - y0).toBeCloseTo(0.0121, 4)
+  })
+
+  it("a vez da fazenda mostra também onde a estrada cruza o rio", () => {
+    const f = fazenda({ caixa: [-56.5, -21.1, -56.4, -21.0], travessias: [[-56.3, -21.05]] })
+    const [, , x1] = caixaDaFazenda(f)
+    expect(x1).toBeGreaterThan(-56.3)
+    expect(caixaDaFazenda(fazenda())).toEqual(caixaDaMargem(fazenda().caixa))
   })
 
   it("o número cai sobre a maior margem", () => {

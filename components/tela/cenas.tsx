@@ -49,7 +49,7 @@ import type { ClasseChuva } from "@/lib/tela/nuvens"
 import { pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
 import { PainelDoRio } from "./grafico-do-rio"
 import { previsaoDoTurvamento } from "@/lib/tela/turvamento"
-import { fraseDaMargem, hectaresDaMargem, nomeDaMargem, notasDaMargem, parteDasFazendas } from "@/lib/tela/margens"
+import { fraseDaMargem, hectaresDaMargem, nomeCurtoDaMargem, notasDaMargem, parteDasFazendas } from "@/lib/tela/margens"
 import { corDoClima } from "./cor-clima"
 
 // As cenas da tela como um boletim de TV, não como um painel de controle (pedido: "a sidebar está com cara de IA, pesada, confusa,
@@ -844,8 +844,8 @@ function CenaMargens({ cena, dados, passo }: { cena: Cena; dados: DadosTela; pas
   const parte = parteDasFazendas(m)
   return (
     <>
-      <Bloco titulo="Margem de rio sem mata, acima dos passeios" cor={COR.mata} tom={cena.tom} ordem={0}>
-        <NumeroDoMes valor={num(m.semMataAcimaDePasseioHa)} zero={false} legenda="hectares" />
+      <Bloco titulo="Margem de rio sem mata" cor={COR.mata} tom={cena.tom} ordem={0}>
+        <NumeroDoMes valor={num(m.semMataAcimaDePasseioHa)} zero={false} legenda="hectares acima dos passeios" />
         <p className="mt-3 text-xs text-muted-foreground">
           Em {plural(m.fazendasAcimaDePasseio, "fazenda", "fazendas")}{parte ? `. ${parte}` : ""}
         </p>
@@ -866,7 +866,7 @@ function CenaMargens({ cena, dados, passo }: { cena: Cena; dados: DadosTela; pas
             <LinhaImovel
               key={f.cod}
               numero={i + 1}
-              nome={nomeDaMargem(f)}
+              nome={nomeCurtoDaMargem(f)}
               resumo={<><span className="tabular-nums">{num(f.semMataHa)}</span> {f.semMataHa === 1 ? "hectare" : "hectares"}</>}
               larguraResumo="w-24"
               ativa={passo === i + 1}

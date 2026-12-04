@@ -114,7 +114,8 @@ cross join lateral (
 
 # o contorno das fazendas que entram na tela, simplificado (o mapa acende a fazenda da vez)
 SQL_CONTORNOS = """
-select distinct on (cod_imovel) cod_imovel, st_asgeojson(st_simplifypreservetopology(st_transform(geom, 4326), 0.0001), 5)
+select distinct on (cod_imovel) cod_imovel, st_asgeojson(st_simplifypreservetopology(st_transform(geom, 4326), 0.0001), 5),
+       st_x(st_transform(st_pointonsurface(geom), 4326)), st_y(st_transform(st_pointonsurface(geom), 4326))
 from car.area_imovel where cod_imovel = any(%(cods)s) order by cod_imovel, id
 """
 
@@ -176,7 +177,10 @@ def main():
     na_tela = ordem[:FAZENDAS_NA_TELA]
 
     cur.execute(SQL_CONTORNOS, {"cods": [f["cod"] for f in na_tela]})
-    contornos = {cod: json.loads(g) for cod, g in cur.fetchall()}
+    linhas = cur.fetchall()
+    contornos = {cod: json.loads(g) for cod, g, _, _ in linhas}
+    # um ponto dentro da fazenda, para o número dela no mapa (no meio da caixa ele pode cair fora)
+    centros = {cod: [round(x, 5), round(y, 5)] for cod, _, x, y in linhas}
     con.close()
 
     def saida(f):
@@ -196,6 +200,7 @@ def main():
             "passeios": passeios,
             "caixa": [round(min(lons), 5), round(min(lats), 5), round(max(lons), 5), round(max(lats), 5)],
             "contorno": contornos.get(f["cod"]),
+            "centro": centros.get(f["cod"]),
             "travessias": [[round(t["lon"], 5), round(t["lat"], 5)] for t in travessias_acima if t["cod"] == f["cod"]],
             "areas": {"type": "MultiPolygon", "coordinates": [pol for g in f["pedacos"] for pol in ([g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"])]},
         }
