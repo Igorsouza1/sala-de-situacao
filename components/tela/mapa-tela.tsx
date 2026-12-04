@@ -42,8 +42,18 @@ function estiloDoSatelite(d: number): maplibregl.StyleSpecification {
   const sources = Object.fromEntries(
     Object.entries(base.sources).map(([id, s]) => [id, s.type === "raster" ? { ...s, tileSize: 256 / d } : s]),
   ) as maplibregl.StyleSpecification["sources"]
-  return { ...base, sources }
+  return { ...base, sources, glyphs: GLIFOS }
 }
+
+/**
+ * as letras do mapa (o MapLibre desenha texto a partir de glifos em PBF, não das fontes da página): a Open Sans, servida pelo
+ * servidor de demonstração do MapLibre. Só os nomes dos rios usam; sem conexão com ele, os nomes não aparecem e o resto continua
+ */
+const GLIFOS = "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf"
+/** o nome do rio na tela, em pixels do desenho (a TV amplia junto com o resto: `escala`) */
+const TAMANHO_NOME_RIO = 12
+/** o nome entra e sai devagar, como o resto da cena (8.1): nada brota */
+const TROCA_NOME_RIO_MS = 900
 
 /** o véu das unidades de conservação: o bastante para tingir o satélite, pouco para não virar assunto */
 export const OPACIDADE_UNIDADES = 0.42
@@ -124,6 +134,56 @@ const imoveisFC = (imoveis: ImovelMapa[]): FeatureCollection => ({
   ),
 })
 
+/** de quanto em quanto o nome se repete ao longo do rio: quem olha qualquer trecho acha um; os que se encostam, o mapa esconde */
+const ESPACO_NOME_RIO_KM = 10
+/** o rumo do nome é o do rio de 1,5 km antes a 1,5 km depois: as voltas pequenas não entortam o texto */
+const RUMO_NOME_RIO_KM = 1.5
+
+/**
+ * os lugares do nome de cada rio: um ponto a cada ESPACO_NOME_RIO_KM, com o giro do rio ali (em graus, como o `text-rotate`, de
+ * pé: o texto nunca fica de cabeça para baixo). O nome sai reto, girado no rumo do rio, ao lado da linha. Escrever o nome curvado
+ * ao longo da linha (`symbol-placement: line`) não serviu: o MapLibre só escreve onde o rio é quase reto no comprimento do nome, e
+ * os rios de Bonito, sinuosos, ficavam sem nome em quase todo zoom
+ */
+const nomesDosRiosFC = (rios: RioMapa[]): FeatureCollection => ({
+  type: "FeatureCollection",
+  features: rios.flatMap((r) => {
+    const g = r.geometria
+    const partes = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : []
+    return partes.flatMap((pts) => {
+      if (pts.length < 2) return []
+      // a distância de cada vértice desde o começo, em km (plano local: o município é pequeno)
+      const kmLat = 111.32
+      const kmLon = kmLat * Math.cos((pts[0][1] * Math.PI) / 180)
+      const ate = [0]
+      for (let i = 1; i < pts.length; i++) ate.push(ate[i - 1] + Math.hypot((pts[i][0] - pts[i - 1][0]) * kmLon, (pts[i][1] - pts[i - 1][1]) * kmLat))
+      const total = ate[ate.length - 1]
+      // o ponto da linha a `km` do começo
+      const em = (km: number): number[] => {
+        const k = Math.min(Math.max(km, 0), total)
+        let i = 1
+        while (i < ate.length - 1 && ate[i] < k) i++
+        const t = ate[i] === ate[i - 1] ? 0 : (k - ate[i - 1]) / (ate[i] - ate[i - 1])
+        return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t]
+      }
+      // um trecho curto demais não leva nome; o comprido leva um no meio de cada espaço
+      if (total < RUMO_NOME_RIO_KM * 2) return []
+      const quantos = Math.max(1, Math.floor(total / ESPACO_NOME_RIO_KM))
+      const passo = total / quantos
+      return Array.from({ length: quantos }, (_, n) => {
+        const km = passo * (n + 0.5)
+        const [ax, ay] = em(km - RUMO_NOME_RIO_KM)
+        const [bx, by] = em(km + RUMO_NOME_RIO_KM)
+        // giro no sentido do relógio a partir do leste; de pé: entre -90 e 90
+        let giro = (-Math.atan2((by - ay) * kmLat, (bx - ax) * kmLon) * 180) / Math.PI
+        if (giro > 90) giro -= 180
+        if (giro <= -90) giro += 180
+        return { type: "Feature" as const, properties: { nome: r.nome, giro }, geometry: { type: "Point" as const, coordinates: em(km) } }
+      })
+    })
+  }),
+})
+
 const riosFC = (rios: RioMapa[]): FeatureCollection => ({
   type: "FeatureCollection",
   features: rios.map((r) => ({ type: "Feature", properties: { nome: r.nome }, geometry: r.geometria })),
@@ -159,6 +219,13 @@ export interface MapaTelaProps {
   /** os rios principais: sempre à vista, finos; o da vez na cena dos rios (`rioAceso`) acende */
   rios?: RioMapa[]
   rioAceso?: string | null
+  /**
+   * os nomes dos rios escritos ao longo da linha, pequenos (pedido: "essas letras pequenas acompanhando o contorno, nos rios na
+   * hora que damos zoom: fica mais claro qual rio, melhora a localização de quem olha"): só na cena dos rios, quando o mapa aproxima
+   */
+  nomesDosRios?: boolean
+  /** quanto a TV amplia o desenho: o tamanho do nome acompanha as etiquetas, que são ampliadas pelo mesmo tanto */
+  escala?: number
   /** os focos e o desmatamento só aparecem na vez deles (pedido): fora da cena, apagam devagar */
   focosVisiveis?: boolean
   alertasVisiveis?: boolean
@@ -187,7 +254,7 @@ export interface NuvensMapa {
   visivel: boolean
 }
 
-export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
+export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, nomesDosRios = false, escala = 1, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
@@ -210,6 +277,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     fonte("unidades")?.setData(unidadesFC(d.unidades))
     fonte("imoveis")?.setData(imoveisFC(d.imoveis))
     fonte("rios")?.setData(riosFC(d.rios))
+    fonte("rios-rotulo")?.setData(nomesDosRiosFC(d.rios))
   }
 
   useEffect(() => {
@@ -228,7 +296,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     mapa.current = m
     m.on("load", () => {
       const c = cores()
-      for (const id of ["unidades", "vizinhos", "imoveis", "rios", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
+      for (const id of ["unidades", "vizinhos", "imoveis", "rios", "rios-rotulo", "contorno", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
       // as unidades de conservação: fundo, embaixo de tudo, como se fossem do próprio mapa. Um tom por tipo: o parque na floresta,
       // os monumentos (a gruta e o rio) na água, as reservas particulares no verde mineral. Um fio branco bem fino em volta separa
       // a área do satélite e deixa ver as pequenas. Dizem onde a terra é protegida sem competir com o fogo e o desmatamento
@@ -277,6 +345,33 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       // contorno do município: fio branco com uma sombra escura por fora, para ser visto sobre o mato e sobre o campo, de longe
       m.addLayer({ id: "contorno-sombra", type: "line", source: "contorno", paint: { "line-color": c.foreground, "line-width": 7, "line-opacity": 0.35, "line-blur": 3 } })
       m.addLayer({ id: "contorno", type: "line", source: "contorno", paint: { "line-color": c.card, "line-width": 2.5 } })
+      // o nome de cada rio ao lado da linha, no rumo dela, como nos mapas de referência: letra pequena, branca, com um halo escuro
+      // que a separa do satélite; repete ao longo do rio (nomesDosRiosFC). Começa apagado: o efeito acende na cena dos rios.
+      // Fica acima do contorno, para o fio do município não cortar as letras
+      m.addLayer({
+        id: "rios-nome",
+        type: "symbol",
+        source: "rios-rotulo",
+        layout: {
+          "text-field": ["get", "nome"],
+          "text-rotate": ["get", "giro"],
+          "text-rotation-alignment": "map",
+          // ao lado da linha, não em cima dela: o rio continua à vista
+          "text-offset": [0, -0.9],
+          "text-font": ["Open Sans Semibold"],
+          "text-size": TAMANHO_NOME_RIO,
+          "text-letter-spacing": 0.06,
+          "text-padding": 12,
+        },
+        paint: {
+          "text-color": c.card,
+          "text-halo-color": c.foreground,
+          "text-halo-width": 1.4,
+          "text-halo-blur": 0.6,
+          "text-opacity": 0,
+          "text-opacity-transition": { duration: TROCA_NOME_RIO_MS, delay: 0 },
+        },
+      })
       // o alerta de desmatamento dos últimos 30 dias (a tela só recebe esses), cheio e com borda
       // os dois só aparecem na vez deles (focosVisiveis, alertasVisiveis): começam apagados e o efeito acende
       const vez = { duration: TROCA_IMOVEIS_MS, delay: 0 }
@@ -334,6 +429,19 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     m.setPaintProperty("rio-aceso-fio", "line-opacity", aceso ? 0.85 : 0)
     m.setPaintProperty("rio-aceso", "line-opacity", aceso ? 1 : 0)
   }, [carregado, rioAceso])
+
+  // os nomes dos rios: entram devagar na cena dos rios e saem fora dela; o rio da vez fica com o nome cheio, os outros mais leves
+  useEffect(() => {
+    const m = mapa.current
+    if (!m || !carregado || !pronto.current || !m.getLayer("rios-nome")) return
+    m.setLayoutProperty("rios-nome", "text-size", TAMANHO_NOME_RIO * escala)
+    const opacidade: maplibregl.DataDrivenPropertyValueSpecification<number> = !nomesDosRios
+      ? 0
+      : rioAceso
+        ? ["case", ["==", ["get", "nome"], rioAceso], 1, 0.6]
+        : 0.9
+    m.setPaintProperty("rios-nome", "text-opacity", opacidade)
+  }, [carregado, nomesDosRios, rioAceso, escala])
 
   // os focos e o desmatamento acendem na vez deles e apagam fora dela
   useEffect(() => {
