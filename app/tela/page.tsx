@@ -8,6 +8,8 @@ export const dynamic = "force-dynamic";
 
 export const metadata = {
   title: "GEO PRISMA · Tela",
+  // sem ícone, o navegador pede /favicon.ico (que não existe) a cada abertura e cada recarga; este é o logo que o rodapé já baixa
+  icons: { icon: "/logo-01.jpeg" },
 };
 
 // A tela (TV que fica ligada sozinha). Versão de teste: entra com a sessão de quem abriu o endereço; a entrada pela chave da TV

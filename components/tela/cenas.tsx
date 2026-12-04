@@ -342,10 +342,11 @@ function Trilho({ acesa, duracaoMs }: { acesa: boolean; duracaoMs: number }) {
         {acesa && (
           <motion.span
             className="absolute inset-0 origin-top bg-primary"
-            initial={{ scaleY: reduzir ? 1 : 0, opacity: 1 }}
-            animate={{ scaleY: 1, opacity: 1 }}
+            // `transform` inteiro, não `scaleY`: o navegador anima sozinho, fora do JavaScript, a etapa toda
+            initial={{ transform: `scaleY(${reduzir ? 1 : 0})`, opacity: 1 }}
+            animate={{ transform: "scaleY(1)", opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ scaleY: { duration: reduzir ? 0 : duracaoMs / 1000, ease: "linear" }, opacity: { duration: 0.3 } }}
+            transition={{ transform: { duration: reduzir ? 0 : duracaoMs / 1000, ease: "linear" }, opacity: { duration: 0.3 } }}
           />
         )}
       </AnimatePresence>
@@ -463,12 +464,12 @@ function LinhaDasNuvens({ s }: { s: SateliteNaCena }) {
     <div className="flex items-center gap-2 pt-3 text-[10px] text-muted-foreground">
       <span className="tabular-nums">{hora(s.de)}</span>
       <div className="relative h-px flex-1 bg-border">
-        <span aria-hidden className="absolute inset-y-0 left-0 bg-primary" style={{ width: `${fracao * 100}%`, transition: andar && `width ${andar}` }} />
-        <span
-          aria-hidden
-          className="absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary"
-          style={{ left: `${fracao * 100}%`, transition: andar && `left ${andar}` }}
-        />
+        {/* o fio e o ponto andam por `transform`, não por `width` e `left`: assim o navegador não refaz o layout da barra a cada quadro */}
+        <span aria-hidden className="absolute inset-0 origin-left bg-primary" style={{ transform: `scaleX(${fracao})`, transition: andar && `transform ${andar}` }} />
+        {/* o ponto vai numa faixa da largura do fio: andar X% da faixa é andar X% do fio */}
+        <span aria-hidden className="absolute inset-0" style={{ transform: `translateX(${fracao * 100}%)`, transition: andar && `transform ${andar}` }}>
+          <span className="absolute left-0 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary" />
+        </span>
       </div>
       {/* a ponta da direita é a imagem mais nova: ganha peso quando o ponto chega nela */}
       <span className={`tabular-nums transition-colors duration-300 ${s.indice === s.total - 1 ? "font-medium text-foreground" : ""}`}>{hora(s.ate)}</span>
@@ -1148,8 +1149,9 @@ function Andamento({ total, atual, cor, duracaoMs }: { total: number; atual: num
               key={`${i}-${duracaoMs}`}
               className="absolute inset-0 origin-left"
               style={{ background: cor }}
-              initial={{ scaleX: reduzir ? 1 : 0 }}
-              animate={{ scaleX: 1 }}
+              // `transform` inteiro: o navegador anima sozinho, fora do JavaScript
+              initial={{ transform: `scaleX(${reduzir ? 1 : 0})` }}
+              animate={{ transform: "scaleX(1)" }}
               transition={{ duration: reduzir ? 0 : duracaoMs / 1000, ease: "linear" }}
             />
           )}

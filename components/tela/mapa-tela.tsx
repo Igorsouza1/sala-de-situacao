@@ -26,7 +26,18 @@ maplibregl.setWorkerCount(1)
  * satélite na TV tá péssima"). Desenhando na densidade dela, o mapa tem os pixels da tela, nem mais, nem menos. Mais que 2
  * (uma TV 4K que se diga "retina") não: a área de desenho seria grande demais para a memória da TV
  */
-const densidade = () => Math.min(2, Math.max(1, Math.round(window.devicePixelRatio || 1)))
+const densidade = () => {
+  // `?densidade=1` (ou 2) força a densidade do mapa, para medir na TV quanto custa desenhar o satélite nítido, sem publicar de novo
+  const pedida = Number(new URLSearchParams(window.location.search).get("densidade"))
+  if (pedida === 1 || pedida === 2) return pedida
+  return Math.min(2, Math.max(1, Math.round(window.devicePixelRatio || 1)))
+}
+/**
+ * quanto um nome do mapa leva para aparecer ou sumir quando encosta noutro. Com 0, o MapLibre refaz a checagem de sobreposição de
+ * TODOS os nomes a cada quadro do voo (custa caro no processador da TV); com uma troca curta ele a refaz no máximo uma vez nesse
+ * tempo, e o nome que entra ou sai clareia em vez de pular (DESIGN.md 8.1)
+ */
+const TROCA_ROTULO_MS = 300
 /**
  * o mapa não se mexe (o mesmo enquadramento, ou um voo curto entre cenas): poucos ladrilhos na memória. Com densidade 2 a tela
  * usa ~4 vezes mais ladrilhos, cada um com metade do lado (o mesmo tanto de pixels de uma tela de 1080); 160 guarda a volta dos voos
@@ -345,7 +356,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       fitBoundsOptions: { padding: folga },
       interactive: false,
       attributionControl: false,
-      fadeDuration: 0,
+      fadeDuration: TROCA_ROTULO_MS,
       pixelRatio: densidade(),
       maxTileCacheSize: LADRILHOS_GUARDADOS,
     })
@@ -408,6 +419,9 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
         id: "rios-nome",
         type: "symbol",
         source: "rios-rotulo",
+        // abaixo dele o nome é transparente (ZOOM_NOME_RIO), mas o MapLibre ainda checaria a sobreposição das centenas de lugares
+        // a cada quadro dos voos na visão do município; fora da camada, não entram na conta
+        minzoom: ZOOM_NOME_RIO.de,
         layout: {
           "text-field": ["get", "nome"],
           "text-rotate": ["get", "giro"],
@@ -499,6 +513,8 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     if (!depurar || !mapa.current) return
     const janela = window as unknown as { __mapaTela?: maplibregl.Map }
     janela.__mapaTela = mapa.current
+    // o registro de requisições do navegador guarda 250 e para: no teste, cabe uma volta inteira de ladrilhos
+    performance.setResourceTimingBufferSize(5000)
     return () => {
       delete janela.__mapaTela
     }
