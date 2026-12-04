@@ -26,6 +26,7 @@ import {
   type EstacaoClima,
   type PassoCena,
 } from "@/lib/tela/boletim"
+import { comandoDaTecla } from "@/lib/tela/controle"
 import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia, type ClasseChuva } from "@/lib/tela/nuvens"
 import { pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
 import { MapaTela, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type Marca, type NuvensMapa } from "./mapa-tela"
@@ -69,6 +70,8 @@ const BUSCA_MS = 10 * 60_000
 const NOVA_TENTATIVA_MS = 60_000
 /** a TV fica ligada dias: recarrega a página de tempos em tempos, sempre na abertura, para pegar versão nova e soltar memória */
 const RECARREGAR_MS = 6 * 3600_000
+/** a pausa esquecida não deixa a sala parada numa cena: a tela volta a andar sozinha depois disso (fora do modo de teste) */
+const PAUSA_MAX_MS = 10 * 60_000
 
 type Carga =
   | { estado: "carregando" }
@@ -167,9 +170,9 @@ function useMedida(): Medida {
  * - `?teste&cena=rios&passo=2` abre direto nessa cena e nesse passo (na cena da chuva, o passo é a etapa: 0 por hora, 1 o dia,
  *   2 as nuvens); `&parar` já abre parado.
  * - Sem `cena`, volta para onde estava antes de recarregar (fica guardado na aba), parado ou não.
- * - Teclado: espaço para e continua; → o próximo passo (ou a próxima cena); ← a cena anterior. Continuar refaz só o passo de agora.
+ * - O teclado e o controle remoto valem como na TV (lib/tela/controle.ts); a pausa do teste não volta a andar sozinha.
  * - O mapa fica em `window.__mapaTela`, para olhar pelo console.
- * A TV de verdade abre sem `?teste` e nada disso existe nela (o controle remoto não troca cena).
+ * A TV de verdade abre sem `?teste`; nela o controle remoto do Fire TV e o teclado também passam, voltam e pausam.
  */
 const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios", "acoes", "acompanhar"]
 const GUARDADO_TESTE = "tela-teste"
@@ -212,12 +215,28 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const [teste, setTeste] = useState(false)
   const [parado, setParado] = useState(false)
   const pedido = useRef<PedidoTeste | null>(null)
+
+  // o relógio da parte que está no ar (a cena, o passo ou a etapa): quanto dela já passou, sem contar o tempo parado. Continuar
+  // segue de onde parou, e o que enche na tela (o dock, os trilhos) para e segue junto
+  const relogio = useRef({ chave: "", desde: 0, antes: 0 })
+  const paradoAgora = useRef(false)
+  const falta = (ms: number) => Math.max(0, ms - (relogio.current.antes + (Date.now() - relogio.current.desde)))
+  const pausar = (p: boolean) => {
+    if (p === paradoAgora.current) return
+    const r = relogio.current
+    if (p) r.antes += Date.now() - r.desde
+    else r.desde = Date.now()
+    paradoAgora.current = p
+    setParado(p)
+  }
+
   useEffect(() => {
     const p = lerTeste()
     if (!p) return
     setTeste(true)
-    setParado(p.parado)
+    pausar(p.parado)
     pedido.current = p
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const cenas = boletim?.cenas ?? []
@@ -240,7 +259,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   }, [idAtual, indice])
   useEffect(() => {
     if (parado || tempos.length < 2 || passo >= tempos.length - 1) return
-    const t = setTimeout(() => setPasso((p) => p + 1), tempos[passo] * 1000)
+    const t = setTimeout(() => setPasso((p) => p + 1), falta(tempos[passo] * 1000))
     return () => clearTimeout(t)
   }, [passo, parado, tempos, idAtual, indice])
   const passoAtual: PassoCena | null = passos ? passos[Math.min(passo, passos.length - 1)] : null
@@ -282,9 +301,13 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   }, [naChuva, indice])
   useEffect(() => {
     if (parado || !naChuva || etapa >= 1) return
-    const t = setTimeout(() => setEtapa((e) => e + 1), ETAPA_MS.dia)
+    const t = setTimeout(() => setEtapa((e) => e + 1), falta(ETAPA_MS.dia))
     return () => clearTimeout(t)
   }, [etapa, parado, naChuva, indice])
+
+  // a parte nova começa o relógio do zero (antes dos timers, que leem ele depois do render)
+  const chaveDaParte = `${indice}|${passo}|${etapa}`
+  if (relogio.current.chave !== chaveDaParte) relogio.current = { chave: chaveDaParte, desde: Date.now(), antes: 0 }
 
   // a troca de cena: o que falta da cena a partir do passo (ou da etapa) em que ela está, para que parar e continuar no modo de
   // teste não alongue a cena. A contagem depende só de qual cena e qual parte estão no ar: o boletim refeito a cada minuto não a
@@ -306,7 +329,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
         return
       }
       setIndice(proximo)
-    }, restante.current * 1000)
+    }, falta(restante.current * 1000))
     return () => clearTimeout(t)
   }, [idAtual, indice, total, parado, passo, etapa, teste])
 
@@ -335,24 +358,60 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     sessionStorage.setItem(GUARDADO_TESTE, JSON.stringify(guardar))
   }, [teste, idAtual, passo, etapa, parado, naChuva])
 
-  // o modo de teste pelo teclado: espaço para e continua; → o próximo passo ou a próxima cena; ← a cena anterior
+  // o controle remoto do Fire TV e o teclado (lib/tela/controle.ts): → o próximo passo, etapa ou cena; ← o anterior; OK pausa e
+  // continua. Parado, passar e voltar mostram a parte e continuam parados. Segurar a tecla não dispara uma atrás da outra
   useEffect(() => {
-    if (!teste || total === 0) return
+    if (total === 0) return
     const tecla = (e: KeyboardEvent) => {
-      if (e.key === " ") {
-        e.preventDefault()
-        setParado((v) => !v)
-      } else if (e.key === "ArrowRight") {
+      const c = comandoDaTecla(e)
+      if (!c) return
+      e.preventDefault()
+      if (e.repeat) return
+      if (c === "pausa") pausar(!paradoAgora.current)
+      else if (c === "proximo") {
         if (tempos.length > 1 && passo < tempos.length - 1) setPasso(passo + 1)
-        else if (naChuva && etapa < 1) setEtapa(etapa + 1)
+        // sem imagem do satélite, a etapa das nuvens é igual à dos círculos: passa direto para a próxima cena
+        else if (naChuva && etapa < 1 && nuvemDeAgora) setEtapa(etapa + 1)
         else setIndice((indice + 1) % total)
-      } else if (e.key === "ArrowLeft") {
-        setIndice((indice - 1 + total) % total)
+      } else {
+        if (tempos.length > 1 && passo > 0) setPasso(passo - 1)
+        else if (naChuva && etapa > 0) setEtapa(etapa - 1)
+        else setIndice((indice - 1 + total) % total)
       }
     }
     window.addEventListener("keydown", tecla)
     return () => window.removeEventListener("keydown", tecla)
-  }, [teste, total, tempos, passo, naChuva, etapa, indice])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [total, tempos, passo, naChuva, nuvemDeAgora, etapa, indice])
+
+  // a pausa esquecida: na TV, volta a andar sozinha depois de PAUSA_MAX_MS
+  useEffect(() => {
+    if (!parado || teste) return
+    const t = setTimeout(() => pausar(false), PAUSA_MAX_MS)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parado, teste])
+
+  // parado, o que enche na tela para junto (o dock, os trilhos, o andamento: marcados com `data-enche`), para não dizer que vai
+  // trocar quando não vai. As barras que nascem com a tela parada (passar e voltar parado) também param, assim que aparecem
+  useEffect(() => {
+    if (typeof document.getAnimations !== "function") return
+    const enche = () =>
+      document.getAnimations().filter((a) => {
+        const alvo = a.effect instanceof KeyframeEffect ? a.effect.target : null
+        return alvo instanceof Element && alvo.closest("[data-enche]") != null
+      })
+    if (!parado) {
+      for (const a of enche()) if (a.playState === "paused") a.play()
+      return
+    }
+    const segurar = () => {
+      for (const a of enche()) if (a.playState === "running") a.pause()
+    }
+    segurar()
+    const t = setInterval(segurar, 200)
+    return () => clearInterval(t)
+  }, [parado])
   const temEstacoes = (dados?.clima.length ?? 0) > 0
   const fase: FaseChuva = etapa >= 1 && nuvemDeAgora ? "nuvens" : "dia"
   const quadroNuvem = useQuadroDaAnimacao(nuvens.quadros.length, fase === "nuvens")
@@ -484,6 +543,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
               parado={parado}
             />
           )}
+          <AnimatePresence>{!teste && parado && <AvisoDePausa seguro={seguro} />}</AnimatePresence>
           <p className="absolute text-[11px] text-muted-foreground" style={{ bottom: seguro.y + 8, right: seguro.direita + 16 }}>Imagem de satélite: Esri</p>
         </div>
       </div>
@@ -690,9 +750,32 @@ function AvisoDeTeste({ seguro, cena, parte, parado }: { seguro: Medida["seguro"
       <span aria-hidden className="h-1.5 w-1.5 flex-none rounded-full transition-colors duration-300" style={{ background: parado ? TOM_COR.atencao : TOM_COR.ok }} />
       <span>
         <span className="font-medium text-foreground">Teste · {parado ? "parado" : "andando"}</span> em {cena}
-        {parte ? `, ${parte}` : ""} · espaço para e continua, ← → troca
+        {parte ? `, ${parte}` : ""} · OK ou espaço pausa, ← → troca
       </span>
     </div>
+  )
+}
+
+/**
+ * a tela parada pelo controle remoto: o ponto âmbar e a frase (o estado é dito em cor e em frase), no alto à direita do mapa, no
+ * lugar do aviso do teste. Entra crescendo e sai encolhendo
+ */
+function AvisoDePausa({ seguro }: { seguro: Medida["seguro"] }) {
+  const reduzir = useReducedMotion()
+  return (
+    <motion.div
+      initial={{ opacity: 0, scale: reduzir ? 1 : 0.9 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: reduzir ? 1 : 0.9 }}
+      transition={{ duration: 0.25, ease: [0.2, 0.8, 0.2, 1] }}
+      className="absolute flex origin-top-right items-center gap-2 rounded-md bg-card/90 px-3 py-2 text-xs leading-tight text-muted-foreground shadow-control"
+      style={{ top: MARGEM + seguro.y, right: MARGEM + seguro.direita }}
+    >
+      <span aria-hidden className="h-2 w-2 flex-none rounded-full" style={{ background: TOM_COR.atencao }} />
+      <span>
+        <span className="font-medium text-foreground">Pausado</span> · OK para continuar
+      </span>
+    </motion.div>
   )
 }
 
@@ -749,6 +832,7 @@ function Dock({ cenas, indice, seguro }: { cenas: Cena[]; indice: number; seguro
             {ativa && (
               <motion.span
                 key={`enche-${indice}`}
+                data-enche
                 aria-hidden
                 className="absolute bottom-0 left-0 h-px w-full origin-left bg-primary"
                 // `transform` inteiro, não `scaleX`: assim o navegador anima sozinho, fora do JavaScript, a cena toda

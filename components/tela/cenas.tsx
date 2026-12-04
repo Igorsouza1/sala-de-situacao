@@ -339,6 +339,7 @@ function Trilho({ acesa, duracaoMs }: { acesa: boolean; duracaoMs: number }) {
       <AnimatePresence>
         {acesa && (
           <motion.span
+            data-enche
             className="absolute inset-0 origin-top bg-primary"
             // `transform` inteiro, não `scaleY`: o navegador anima sozinho, fora do JavaScript, a etapa toda
             initial={{ transform: `scaleY(${reduzir ? 1 : 0})`, opacity: 1 }}
@@ -966,6 +967,7 @@ function Andamento({ total, atual, cor, duracaoMs }: { total: number; atual: num
           {i === atual && (
             <motion.span
               key={`${i}-${duracaoMs}`}
+              data-enche
               className="absolute inset-0 origin-left"
               style={{ background: cor }}
               // `transform` inteiro: o navegador anima sozinho, fora do JavaScript
