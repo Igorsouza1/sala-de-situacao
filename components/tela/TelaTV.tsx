@@ -10,6 +10,7 @@ import { CloudRain } from "lucide-react"
 import {
   acoesDaCena,
   alertaDoMes,
+  coordenada,
   alertasPorImovel,
   diaDaAcao,
   focosPorImovel,
@@ -376,7 +377,7 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     const comFoco = new Set(focosPorImovel(dados.focos, dados.imoveis ?? [], hoje).imoveis.map((g) => g.imovel.cod))
     const comAlerta = new Set(alertasPorImovel(dados.alertas, dados.imoveis ?? [], hoje).imoveis.map((g) => g.imovel.cod))
     // as fazendas das ações: as que já vieram com foco ou alerta ganham a marca; as outras entram com o desenho que a ação trouxe
-    const comAcao = new Map((dados.acoes ?? []).flatMap((a) => (a.fazenda ? [[a.fazenda.cod, a.fazenda] as const] : [])))
+    const comAcao = new Map((dados.acoes ?? []).flatMap((a) => (a.fazenda && !a.foraDoMunicipio ? [[a.fazenda.cod, a.fazenda] as const] : [])))
     const lista: ImovelMapa[] = (dados.imoveis ?? []).map((i) => ({
       id: i.cod, geometria: i.geometria, focos: comFoco.has(i.cod), desmatamento: comAlerta.has(i.cod), acoes: comAcao.has(i.cod),
     }))
@@ -640,9 +641,10 @@ function FotoDaAcao({ acao, todas, hoje, esquerda, cima, baixo }: {
                 <Skeleton className="h-full w-full rounded-none" />
               )}
             </div>
+            {/* o dia da foto e onde ela foi tirada, para achar o lugar (pedido: "pode ter coordenadas em algum lugar") */}
             <figcaption className="px-1 pb-0.5 pt-2" style={{ width: largura }}>
-              <p className="truncate text-sm font-semibold">{acao.titulo.charAt(0).toUpperCase() + acao.titulo.slice(1)}</p>
-              {quando && <p className="text-xs text-muted-foreground">Foto da equipe, {quando}</p>}
+              <p className="truncate text-sm font-semibold">{quando ? `Foto da equipe, ${quando}` : "Foto da equipe"}</p>
+              <p className="text-xs tabular-nums text-muted-foreground">{coordenada(acao.ponto)}</p>
             </figcaption>
           </motion.figure>
         )}
@@ -914,7 +916,7 @@ function marcasDoMapa(
       conteudo: (
         <PontoDaAcao
           cor={a.prioridade === "imediata" ? "var(--color-crit)" : "var(--color-warn)"}
-          visivel={acoes.naCena === a.prioridade}
+          visivel={acoes.naCena === a.prioridade && !a.foraDoMunicipio}
           daVez={acoes.daVez === a.id}
           escala={escala}
         />

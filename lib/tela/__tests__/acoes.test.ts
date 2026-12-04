@@ -1,5 +1,7 @@
 import {
   acoesDaCena,
+  coordenada,
+  nomeDoPonto,
   diaDaAcao,
   fazendasDasAcoes,
   montarBoletim,
@@ -132,6 +134,29 @@ describe("as cenas das ações", () => {
     expect(montarBoletim(base([]), HOJE).cenas.map((c) => c.id)).not.toContain("acoes")
     const soAcompanhar = montarBoletim(base([acoe("2026-08-06T14:16:00Z", { prioridade: "acompanhar" })]), HOJE)
     expect(soAcompanhar.cenas.map((c) => c.id)).toEqual(["abertura", "tempo", "desmatamento", "focos", "acompanhar"])
+  })
+})
+
+describe("o que não vai para a TV", () => {
+  it("as ações de fora do município ficam de fora das cenas e da conta", () => {
+    const lista = [acoe("2026-08-04T18:43:00Z"), acoe("2026-02-06T17:09:00Z", { foraDoMunicipio: true })]
+    expect(acoesDaCena(lista, "imediata")).toHaveLength(1)
+    const so = montarBoletim(base([acoe("2026-02-06T17:09:00Z", { foraDoMunicipio: true })]), HOJE)
+    expect(so.cenas.map((c) => c.id)).not.toContain("acoes")
+  })
+
+  it("o nome do ponto só quando diz alguma coisa", () => {
+    expect(nomeDoPonto("Ponto de informação")).toBeNull()
+    expect(nomeDoPonto("área de atenção")).toBeNull()
+    expect(nomeDoPonto("ponto de atenção")).toBeNull()
+    expect(nomeDoPonto("dreno da São Francisco e Gramado")).toBe("Dreno da São Francisco e Gramado")
+  })
+})
+
+describe("a coordenada do lugar", () => {
+  it("em graus, minutos e segundos, sul e oeste", () => {
+    expect(coordenada([-56.502935, -21.430906])).toBe("21°25′51″ S, 56°30′11″ O")
+    expect(coordenada([-56.5, -21])).toBe("21°00′00″ S, 56°30′00″ O")
   })
 })
 

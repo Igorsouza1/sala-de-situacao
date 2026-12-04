@@ -6,7 +6,8 @@
 //
 // Lê DATABASE_URL_PROD (ou DATABASE_URL), NEXT_PUBLIC_SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY do .env.local.
 // O CSV é o da planilha de campo: separado por ";", com as colunas prioridade, id, ponto, trilha, data_hora_MS (dd/mm/aaaa, hh:mm,
-// hora de Mato Grosso do Sul), latitude, longitude (vírgula decimal), altitude_m, o_que_se_ve, por_que_importa, encaminhamento,
+// hora de Mato Grosso do Sul), municipio ("Fora de ..." marca o ponto de fora do município, migration 0024), latitude, longitude
+// (vírgula decimal), altitude_m, o_que_se_ve, por_que_importa, encaminhamento,
 // observacao_mitigacao ("Mitigação funcionando: ..." ou "Mitigação incompleta: ...") e foto (caminho relativo à pasta).
 
 import fs from "node:fs"
@@ -128,21 +129,23 @@ try {
     )
     await db.query(
       `INSERT INTO monitoramento.tela_acoes (regiao_id, codigo, prioridade, titulo, trilha, o_que_se_ve, por_que_importa, proximo_passo,
-         mitigacao, mitigacao_estado, foto_url, observado_em, altitude_m, geom, acao_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, ST_SetSRID(ST_MakePoint($14, $15), 4674), $16)
+         mitigacao, mitigacao_estado, foto_url, observado_em, altitude_m, geom, acao_id, fora_do_municipio)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, ST_SetSRID(ST_MakePoint($14, $15), 4674), $16, $17)
        ON CONFLICT (regiao_id, codigo) DO UPDATE SET
          prioridade = EXCLUDED.prioridade, titulo = EXCLUDED.titulo, trilha = EXCLUDED.trilha, o_que_se_ve = EXCLUDED.o_que_se_ve,
          por_que_importa = EXCLUDED.por_que_importa, proximo_passo = EXCLUDED.proximo_passo, mitigacao = EXCLUDED.mitigacao,
          mitigacao_estado = EXCLUDED.mitigacao_estado, foto_url = COALESCE(EXCLUDED.foto_url, monitoramento.tela_acoes.foto_url),
-         observado_em = EXCLUDED.observado_em, altitude_m = EXCLUDED.altitude_m, geom = EXCLUDED.geom, acao_id = EXCLUDED.acao_id`,
+         observado_em = EXCLUDED.observado_em, altitude_m = EXCLUDED.altitude_m, geom = EXCLUDED.geom, acao_id = EXCLUDED.acao_id,
+         fora_do_municipio = EXCLUDED.fora_do_municipio`,
       [
         regiaoId, codigo, /imediata/i.test(a.prioridade) ? "imediata" : "acompanhar", a.ponto || codigo, vazio(a.trilha),
         a.o_que_se_ve, vazio(a.por_que_importa), a.encaminhamento, m.texto, m.estado, fotoUrl, quando(a.data_hora_MS),
-        numero(a.altitude_m), lon, lat, rows[0]?.id ?? null,
+        numero(a.altitude_m), lon, lat, rows[0]?.id ?? null, /^\s*fora\b/i.test(a.municipio ?? ""),
       ],
     )
     gravadas++
-    console.log(`${codigo}: gravada${fotoUrl ? ", com foto" : ""}${rows[0] ? `, ligada à ação de campo ${rows[0].id}` : ""}`)
+    const fora = /^\s*fora\b/i.test(a.municipio ?? "") ? ", fora do município (não vai para a TV)" : ""
+    console.log(`${codigo}: gravada${fotoUrl ? ", com foto" : ""}${rows[0] ? `, ligada à ação de campo ${rows[0].id}` : ""}${fora}`)
   }
 } finally {
   await db.end()

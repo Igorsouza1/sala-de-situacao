@@ -881,15 +881,21 @@ export function nomeDaFazenda(f: FazendaDaAcao | null): string | null {
   return f.areaHa != null && f.areaHa > 0 ? `Imóvel de ${ha(f.areaHa)}` : "Imóvel rural sem nome"
 }
 
-/** as ações de uma prioridade, na ordem em que a cena passa: as vistas mais recentemente primeiro, e as do mesmo dia pelo código */
+/**
+ * as ações de uma prioridade, na ordem em que a cena passa: as vistas mais recentemente primeiro, e as do mesmo dia pelo código. As
+ * de fora do município não vão para a TV (pedido: "entrou coisas de Jardim, não precisamos mostrar"): a TV é a de Bonito
+ */
 export function acoesDaCena(acoes: AcaoTela[] | null | undefined, prioridade: AcaoTela["prioridade"]): AcaoTela[] {
   return (acoes ?? [])
-    .filter((a) => a.prioridade === prioridade)
+    .filter((a) => a.prioridade === prioridade && !a.foraDoMunicipio)
     .sort((a, b) => (b.observadoEm ?? "").localeCompare(a.observadoEm ?? "") || a.codigo.localeCompare(b.codigo))
 }
 
-/** quanto o mapa enquadra em volta da ação: uns 600 m para cada lado, o lugar e um pouco da fazenda */
-const MEIA_CAIXA_ACAO = 0.006
+/**
+ * quanto o mapa enquadra em volta da ação: uns 2,5 km para cada lado, a fazenda inteira, os rios e as estradas em volta (pedido:
+ * "o zoom está perto demais, é difícil se localizar assim"; 600 m mostrava só o mato em volta do ponto)
+ */
+const MEIA_CAIXA_ACAO = 0.025
 /** a linha das ações que não caem em imóvel do CAR, na lista das fazendas */
 export const SEM_IMOVEL = "Fora de imóvel do CAR"
 
@@ -918,6 +924,30 @@ export function passoDaAcao(texto: string): string {
   if (!t) return texto
   const frase = t.charAt(0).toUpperCase() + t.slice(1)
   return /[.!?]$/.test(frase) ? frase : `${frase}.`
+}
+
+/**
+ * o nome do ponto em campo, quando diz alguma coisa: "área de atenção", "ponto de atenção" e "ponto de informação" são só a
+ * etiqueta do aparelho de campo (pedido: "algumas informações não são necessárias, como 'ponto de informação'")
+ */
+export function nomeDoPonto(titulo: string): string | null {
+  const t = titulo.trim()
+  if (!t || /^(área|area|ponto)\s+de\s+(atenção|atencao|informação|informacao)$/i.test(t)) return null
+  return t.charAt(0).toUpperCase() + t.slice(1)
+}
+
+/** a coordenada para quem quer achar o lugar: graus, minutos e segundos, "21°25′51″ S, 56°30′11″ O" */
+export function coordenada([lon, lat]: [number, number]): string {
+  const gms = (v: number) => {
+    const a = Math.abs(v)
+    let g = Math.floor(a)
+    let m = Math.floor((a - g) * 60)
+    let s = Math.round(((a - g) * 60 - m) * 60)
+    if (s === 60) { s = 0; m++ }
+    if (m === 60) { m = 0; g++ }
+    return `${g}°${String(m).padStart(2, "0")}′${String(s).padStart(2, "0")}″`
+  }
+  return `${gms(lat)} ${lat < 0 ? "S" : "N"}, ${gms(lon)} ${lon < 0 ? "O" : "L"}`
 }
 
 /** "4 de agosto", e o ano quando não é o deste ano */

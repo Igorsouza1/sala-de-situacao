@@ -11,6 +11,7 @@ import {
   diaDaAcao,
   fazendasDasAcoes,
   nomeDaFazenda,
+  nomeDoPonto,
   passoDaAcao,
   SEM_IMOVEL,
   type AcaoTela,
@@ -1101,11 +1102,14 @@ function CenaAcoes({ cena, dados, hoje, passo }: { cena: Cena; dados: DadosTela;
 function AcaoDaVez({ acao, hoje }: { acao: AcaoTela; hoje: Date }) {
   const fazenda = nomeDaFazenda(acao.fazenda)
   const quando = diaDaAcao(acao.observadoEm, hoje)
-  const onde = [acao.foraDoMunicipio ? "Fora do município" : null, quando ? `visto em ${quando}` : null].filter(Boolean).join(", ")
+  // fora de imóvel do CAR, o nome do ponto diz onde é ("dreno da São Francisco e Gramado"), quando diz alguma coisa
+  const titulo = fazenda ?? nomeDoPonto(acao.titulo) ?? "Fora de imóvel rural"
+  const onde = [quando ? `Visto em ${quando}` : null, !fazenda && titulo !== "Fora de imóvel rural" ? "fora de imóvel do CAR" : null]
+    .filter(Boolean).join(", ")
   return (
     <>
-      <p className="text-2xl font-semibold leading-tight">{fazenda ?? maiusculaInicial(acao.titulo)}</p>
-      {onde && <p className="mt-1 text-xs text-muted-foreground">{maiusculaInicial(fazenda ? onde : `${onde}, fora de imóvel do CAR`)}</p>}
+      <p className="text-2xl font-semibold leading-tight">{titulo}</p>
+      {onde && <p className="mt-1 text-xs text-muted-foreground">{onde}</p>}
       <p className="mt-4 text-[13px] font-semibold text-muted-foreground">O que a equipe viu</p>
       <p className="mt-1 text-[15px] leading-snug">{acao.oQueSeVe}</p>
       {acao.porQueImporta && (
@@ -1161,7 +1165,6 @@ function Andamento({ total, atual, cor, duracaoMs }: { total: number; atual: num
   )
 }
 
-const maiusculaInicial = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
 
 export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "hora", passo = 0 }: { cena: Cena; dados: DadosTela; hoje: Date; satelite?: SateliteDaCena; fase?: FaseChuva; passo?: number }) {
   switch (cena.id) {

@@ -451,7 +451,9 @@ export async function lerAcoesTela(regiaoId: number): Promise<AcaoTela[]> {
   }>(sql`
     SELECT a.id, a.codigo, a.prioridade, a.titulo, a.o_que_se_ve, a.por_que_importa, a.proximo_passo, a.mitigacao, a.mitigacao_estado,
       a.foto_url, a.observado_em, ST_X(a.geom) AS lon, ST_Y(a.geom) AS lat,
-      NOT coalesce(ST_Intersects(a.geom, ${areaLimpa(regiaoId)}), true) AS fora,
+      -- fora do município: a equipe marcou (migration 0024, lida pela linha em JSON: sem ela vale só o contorno) ou o contorno diz
+      coalesce((to_jsonb(a) ->> 'fora_do_municipio')::boolean, false)
+        OR NOT coalesce(ST_Intersects(a.geom, ${areaLimpa(regiaoId)}), true) AS fora,
       f.cod, f.nome, f.num_area, ST_XMin(f.g) AS xmin, ST_YMin(f.g) AS ymin, ST_XMax(f.g) AS xmax, ST_YMax(f.g) AS ymax,
       ST_AsGeoJSON(ST_SimplifyPreserveTopology(f.g, 0.00005), 6)::json AS geometria
     FROM monitoramento.tela_acoes a
