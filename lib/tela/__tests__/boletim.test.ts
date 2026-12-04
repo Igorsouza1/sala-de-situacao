@@ -2,7 +2,8 @@ import {
   chuva24h,
   chuvaDas24hNasEstacoes,
   chuvaHoraAHora,
-  chuvaPorHoraNasEstacoes,
+  chuvaDeAgora,
+  linhaDas24h,
   proximasHoras,
   vaiChover,
   type HoraPrevisao,
@@ -517,13 +518,14 @@ describe("a chuva nas estações, por hora e nas 24 horas", () => {
   // 15h19 UTC é 11h19 em Campo Grande; o teste roda no fuso da máquina, então a hora esperada vem do mesmo Date
   const h = (iso: string) => `${new Date(iso).getHours()}h`
 
-  it("chuva por hora: a intensidade mais forte, quantas estações e de que leitura é (nunca \"agora\" sem ser)", () => {
-    expect(chuvaPorHoraNasEstacoes([est("a", 1.2, 3), est("b", 0, 0), est("c", 0.4, 1, "2026-12-03T14:19:00Z")])).toEqual({
-      tom: "ok", frase: "Chuva fraca em 2 de 3 estações", apoio: `Até 1,2 mm por hora, na leitura das ${h("2026-12-03T15:19:00Z")}`,
+  it("está chovendo? em palavras, sem mm por hora, dizendo onde e de que leitura é", () => {
+    expect(chuvaDeAgora([est("a", 1.2, 3), est("b", 0, 0), est("c", 0.4, 1, "2026-12-03T14:19:00Z")])).toEqual({
+      tom: "ok", frase: "Chuva fraca agora", apoio: `Em 2 de 3 estações, na leitura das ${h("2026-12-03T15:19:00Z")}`,
     })
-    expect(chuvaPorHoraNasEstacoes([est("a", 12, 30)])).toMatchObject({ tom: "atencao", frase: "Chuva forte na estação", apoio: `12 mm por hora, na leitura das ${h("2026-12-03T15:19:00Z")}` })
-    expect(chuvaPorHoraNasEstacoes([est("a", 0, 0), est("b", 0, 0)])).toEqual({ tom: "ok", frase: "Sem chuva nas estações", apoio: `Na leitura das ${h("2026-12-03T15:19:00Z")}` })
-    expect(chuvaPorHoraNasEstacoes([est("a", null, 0)])).toEqual({ tom: "neutro", frase: "Sem leitura das estações", apoio: null })
+    expect(chuvaDeAgora([est("a", 3, 8)])).toMatchObject({ frase: "Chuva moderada agora", apoio: `Na estação, na leitura das ${h("2026-12-03T15:19:00Z")}` })
+    expect(chuvaDeAgora([est("a", 12, 30)])).toMatchObject({ tom: "atencao", frase: "Chuva forte agora" })
+    expect(chuvaDeAgora([est("a", 0, 0), est("b", 0, 0)])).toEqual({ tom: "ok", frase: "Não está chovendo", apoio: `Na leitura das ${h("2026-12-03T15:19:00Z")}` })
+    expect(chuvaDeAgora([est("a", null, 0)])).toEqual({ tom: "neutro", frase: "Sem leitura de chuva agora", apoio: null })
   })
 
   it("hora a hora: o maior registro entre as estações em cada hora, as 24 horas que terminam na mais nova", () => {
@@ -550,5 +552,15 @@ describe("a chuva nas estações, por hora e nas 24 horas", () => {
     expect(chuvaDas24hNasEstacoes([est("a", 0, 1), est("b", 0, 0.8)], null)).toMatchObject({ apoio: "O maior registro entre 2 estações" })
     expect(chuvaDas24hNasEstacoes([est("a", 0, 60)], null)).toEqual({ tom: "crit", frase: "Chuva forte: 60 mm", apoio: null })
     expect(chuvaDas24hNasEstacoes([est("a", 0, 0), est("b", 0, 0.1)], null)).toEqual({ tom: "ok", frase: "Não choveu", apoio: "Em nenhuma das 2 estações" })
+  })
+
+  it("24 horas numa linha só: quanto e, com a série, das tantas às tantas", () => {
+    const serie = chuvaHoraAHora([est("a", 0, 1, undefined, [{ fim: "2026-12-03T13:19:00Z", mm: 0.6 }, { fim: "2026-12-03T14:19:00Z", mm: 0.4 }])])
+    expect(linhaDas24h([est("a", 0, 1), est("b", 0, 0.8)], serie)).toEqual({
+      tom: "ok", texto: `Choveu até 1 mm, das ${h("2026-12-03T12:00:00Z")} às ${h("2026-12-03T14:00:00Z")}`,
+    })
+    expect(linhaDas24h([est("a", 0, 1), est("b", 0, 0.8)], null)).toEqual({ tom: "ok", texto: "Choveu até 1 mm" })
+    expect(linhaDas24h([est("a", 0, 0)], serie)).toEqual({ tom: "ok", texto: "Não choveu" })
+    expect(linhaDas24h([est("a", 0, null)], null)).toEqual({ tom: "neutro", texto: "Sem leitura de chuva" })
   })
 })

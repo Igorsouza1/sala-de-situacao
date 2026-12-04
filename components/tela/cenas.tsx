@@ -16,11 +16,10 @@ import {
   SEM_IMOVEL,
   type AcaoTela,
   chuva24h,
-  chuvaDas24hNasEstacoes,
+  chuvaDeAgora,
   chuvaHoraAHora,
-  chuvaPorHoraNasEstacoes,
+  linhaDas24h,
   vaiChover,
-  type HoraDaSerie,
   type SateliteAgora,
   contarFocos,
   focosPorDia,
@@ -48,8 +47,7 @@ import {
 } from "@/lib/tela/boletim"
 import type { ClasseChuva } from "@/lib/tela/nuvens"
 import { DIAS_NIVEL, metros, nivelDosDias, pontosDosRios, reguaDoMes, type PontoDeRio, type TelemetriaRio } from "@/lib/tela/rios"
-import { MISTURA_LEVE, corDoClima } from "./cor-clima"
-import { PASSO_NUVENS_MS } from "./use-nuvens"
+import { corDoClima } from "./cor-clima"
 
 // As cenas da tela como um boletim de TV, não como um painel de controle (pedido: "a sidebar está com cara de IA, pesada, confusa,
 // cheia"): a barra é uma superfície só, sem cartões; cada assunto é um bloco separado do próximo por espaço e um fio, com o título
@@ -300,15 +298,14 @@ export interface SateliteNaCena extends SateliteAgora {
 /** o satélite na cena da chuva: as nuvens prontas, ainda procurando, ou sem imagem nova */
 export type SateliteDaCena = SateliteNaCena | "carregando" | "sem-imagem" | null
 
-/** a vez de cada leitura no mapa da cena da chuva: a chuva por hora, a das 24 horas, depois as nuvens (uma coisa de cada vez) */
-export type FaseChuva = "hora" | "dia" | "nuvens"
+/** a vez de cada leitura no mapa da cena da chuva: a chuva das 24 horas nas estações, depois as nuvens (uma coisa de cada vez) */
+export type FaseChuva = "dia" | "nuvens"
 
-/** quanto tempo cada etapa das estações fica no mapa; as nuvens ficam com o resto da cena (lib/tela/boletim.ts, SEGUNDOS_TEMPO) */
-export const ETAPA_MS = { hora: 9_000, dia: 9_000 } as const
+/** quanto tempo os círculos das 24 horas ficam sozinhos no mapa; as nuvens ficam com o resto da cena (boletim.ts, SEGUNDOS_TEMPO) */
+export const ETAPA_MS = { dia: 12_000 } as const
 
 const PESO_TOM: Record<Tom, number> = { crit: 0, atencao: 1, ok: 2, neutro: 3 }
 const pior = (a: Tom, b: Tom) => (PESO_TOM[b] < PESO_TOM[a] ? b : a)
-const hora = (d: Date) => format(d, "HH:mm")
 
 /** o que entra cresce e o que sai encolhe (8.1): a etapa que deixa de estar no mapa recolhe, a que passa a estar abre */
 function Recolhe({ aberto, children }: { aberto: boolean; children: React.ReactNode }) {
@@ -376,152 +373,41 @@ function DireitaDaLinha({ acesa, resumo, className }: { acesa: boolean; resumo: 
 }
 
 /**
- * uma etapa do "Como está agora". As três ficam sempre à vista, na ordem em que passam no mapa: quem olha sabe o que vem. A da vez
- * acende o rótulo, abre e enche o trilho; as outras ficam numa linha só, com a resposta curta à direita, apagadas. Sem `duracaoMs`
- * não há troca (uma etapa só): fica aberta, sem trilho.
+ * uma linha do "Agora": o rótulo à esquerda e a resposta à direita, na mesma coluna nas duas linhas (6.2 regra 8). A que está no
+ * mapa acende o rótulo e enche o trilho no tempo dela: dá para ver o que o mapa mostra, e quando troca. A resposta nova faz
+ * crossfade (8.4)
  */
-function Etapa({ rotulo, ativa, duracaoMs, frase, apoio, detalhe }: {
-  rotulo: string
-  ativa: boolean
-  duracaoMs: number | null
-  frase: string
-  apoio?: string | null
-  /** o que só aparece na vez dela: o gráfico, a escala da cor */
-  detalhe?: React.ReactNode
-}) {
-  const passo = duracaoMs != null
-  const acesa = ativa && passo
-  const aberta = ativa || !passo
+function LinhaDoAgora({ rotulo, texto, noMapa, duracaoMs }: { rotulo: string; texto: string; noMapa: boolean; duracaoMs: number | null }) {
   return (
-    <div className={`relative ${passo ? "pl-4" : ""}`}>
-      {passo && <Trilho acesa={acesa} duracaoMs={duracaoMs} />}
-      <div className="flex h-6 items-center gap-2">
-        <p className={`flex-none text-sm font-medium transition-colors duration-500 ${ativa ? "text-foreground" : "text-muted-foreground"}`}>{rotulo}</p>
-        <DireitaDaLinha
-          acesa={acesa}
-          resumo={!aberta ? <span className="truncate text-xs text-muted-foreground">{frase}</span> : null}
-          className="h-6 min-w-0 flex-1"
-        />
-      </div>
-      <Recolhe aberto={aberta}>
-        <div className="pb-1 pt-1">
-          <Frase frase={frase} apoio={apoio} />
-          {detalhe}
+    <div className="relative pl-4">
+      <Trilho acesa={noMapa && duracaoMs != null} duracaoMs={duracaoMs ?? 0} />
+      <div className="flex items-baseline gap-3 py-1">
+        <p className={`w-28 flex-none text-sm transition-colors duration-500 ${noMapa ? "font-medium text-foreground" : "text-muted-foreground"}`}>{rotulo}</p>
+        <div className="grid min-w-0 flex-1">
+          <AnimatePresence initial={false}>
+            <motion.p
+              key={texto}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.3 }}
+              className="col-start-1 row-start-1 text-sm leading-snug text-foreground"
+            >
+              {texto}
+            </motion.p>
+          </AnimatePresence>
         </div>
-      </Recolhe>
-    </div>
-  )
-}
-
-/**
- * a escala da cor do mapa: um degradê do "sem chuva" ao "mais chuva", com as pontas escritas (correção: "ao invés de 2 círculos,
- * um degradê"). Fiel ao mapa (6.2): as mesmas cores, na mesma ordem; o "No mapa" da etapa diz o que tem essa cor.
- */
-function Escala({ fundo, fim }: { fundo: string; fim?: React.ReactNode }) {
-  return (
-    <div className="pt-3">
-      <div className="flex items-center gap-2 text-[10px] leading-tight text-muted-foreground">
-        <span className="flex-none">Sem chuva</span>
-        <span aria-hidden className="h-2 min-w-0 flex-1 rounded-full ring-1 ring-foreground/10" style={{ background: fundo }} />
-        <span className="flex-none">Mais chuva</span>
-        {fim}
-      </div>
-    </div>
-  )
-}
-
-/** a cor dos círculos das estações: do leve ao cheio, o mesmo azul (cor-clima.ts) */
-const DEGRADE_ESTACOES = `linear-gradient(90deg, color-mix(in srgb, var(--color-water) ${MISTURA_LEVE}%, var(--color-card)), var(--color-water))`
-/** a cor das nuvens no mapa: a sem chuva branca, a chuva do azul claro ao cheio */
-const DEGRADE_NUVENS = "linear-gradient(90deg, var(--color-card) 0%, var(--color-card) 12%, color-mix(in srgb, var(--color-water) 40%, var(--color-card)) 30%, var(--color-water))"
-
-/** a tempestade é vermelha no mapa, fora do degradê: entra ao lado dele só quando aparece nas imagens */
-function Tempestade() {
-  return (
-    <span className="flex flex-none items-center gap-1.5 pl-1">
-      <span aria-hidden className="h-2 w-3 rounded-full" style={{ background: "var(--color-crit)" }} />
-      Tempestade
-    </span>
-  )
-}
-
-/**
- * de quando são as nuvens que passam no mapa: as duas pontas fixas e um ponto que anda com a imagem da vez, enchendo o fio atrás
- * dele. Um horário que trocasse a cada imagem piscaria; o ponto diz o mesmo sem ler. Com uma imagem só, o horário dela.
- */
-function LinhaDasNuvens({ s }: { s: SateliteNaCena }) {
-  const reduzir = useReducedMotion()
-  if (s.total < 2) {
-    return (
-      <p className="pt-3 text-[10px] text-muted-foreground">
-        Imagem das <span className="tabular-nums">{hora(s.ate)}</span>
-      </p>
-    )
-  }
-  const fracao = s.indice / (s.total - 1)
-  // o ponto anda no mesmo passo das imagens, sem parar entre uma e outra
-  const andar = reduzir ? undefined : `${PASSO_NUVENS_MS}ms linear`
-  return (
-    <div className="flex items-center gap-2 pt-3 text-[10px] text-muted-foreground">
-      <span className="tabular-nums">{hora(s.de)}</span>
-      <div className="relative h-px flex-1 bg-border">
-        {/* o fio e o ponto andam por `transform`, não por `width` e `left`: assim o navegador não refaz o layout da barra a cada quadro */}
-        <span aria-hidden className="absolute inset-0 origin-left bg-primary" style={{ transform: `scaleX(${fracao})`, transition: andar && `transform ${andar}` }} />
-        {/* o ponto vai numa faixa da largura do fio: andar X% da faixa é andar X% do fio */}
-        <span aria-hidden className="absolute inset-0" style={{ transform: `translateX(${fracao * 100}%)`, transition: andar && `transform ${andar}` }}>
-          <span className="absolute left-0 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary" />
-        </span>
-      </div>
-      {/* a ponta da direita é a imagem mais nova: ganha peso quando o ponto chega nela */}
-      <span className={`tabular-nums transition-colors duration-300 ${s.indice === s.total - 1 ? "font-medium text-foreground" : ""}`}>{hora(s.ate)}</span>
-    </div>
-  )
-}
-
-/**
- * a chuva hora a hora nas últimas 24 horas, uma barra fina por hora (o maior registro entre as estações); a hora sem leitura fica
- * só no fio. Os horários nas pontas e no meio dizem onde a chuva caiu sem ler cada barra.
- */
-function SerieDeHoras({ serie }: { serie: HoraDaSerie[] }) {
-  const max = Math.max(0.2, ...serie.map((h) => h.mm ?? 0))
-  const marcas = [0, 12, serie.length - 1]
-  return (
-    <div className="pt-3" aria-hidden>
-      <div className="flex h-6 items-end gap-[2px]">
-        {serie.map((h, i) => {
-          const v = h.mm ?? 0
-          return (
-            <div
-              key={i}
-              className="flex-1 rounded-t-[2px]"
-              style={{ height: v >= 0.2 ? `${Math.max(12, Math.sqrt(v / max) * 100)}%` : "2px", background: v >= 0.2 ? "var(--color-water)" : "var(--color-border)" }}
-            />
-          )
-        })}
-      </div>
-      <div className="relative mt-1 h-3 text-[10px] tabular-nums text-muted-foreground">
-        {marcas.map((i, k) => (
-          <span
-            key={i}
-            className={`absolute top-0 ${k === 0 ? "left-0" : k === marcas.length - 1 ? "right-0" : "-translate-x-1/2"}`}
-            style={k === 1 ? { left: `${((i + 0.5) / serie.length) * 100}%` } : undefined}
-          >
-            {format(serie[i].inicio, "H")}h
-          </span>
-        ))}
       </div>
     </div>
   )
 }
 
 /**
- * A cena da chuva responde duas perguntas, um cartão para cada. "Como está agora" vai com calma, uma etapa de cada vez no mapa
- * (pedido: "ter também a chuva por hora que tem na estação e mostrar com mais calma os detalhes que envolvem chuva"):
- *   1. Chuva por hora: a intensidade que cada estação mediu na última leitura; os círculos mostram ela.
- *   2. Últimas 24 horas: quanto choveu e quando, hora a hora; os círculos mostram o total.
- *   3. Nuvens no satélite: as duas últimas horas passam até a mais nova; os círculos das 24 horas ficam no mapa.
- * A escala da cor de cada etapa fica nela, não numa legenda no canto do mapa: o olho não vai a dois lugares. "Vai chover?" é só
- * previsão, não está no mapa.
+ * A cena da chuva responde duas perguntas, um bloco para cada (pedido: "o card de chuva tá poluído, exige pensar demais"):
+ *   Agora: uma frase grande diz se está chovendo, em palavras (sem mm por hora). Embaixo, duas linhas iguais: quanto choveu nas
+ *   últimas 24 horas, com o horário, e o que o satélite vê. O mapa mostra os círculos das 24 horas e depois as nuvens passam; a
+ *   linha do que está no mapa acende. A régua da cor fica uma vez só, na legenda do mapa (TelaTV).
+ *   Previsão: a frase do próximo dia com chuva e os dias em barras. Não está no mapa.
  */
 function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTela; hoje: Date; satelite: SateliteDaCena; fase: FaseChuva; duracaoMs: number }) {
   const p = dados.previsao
@@ -529,110 +415,39 @@ function CenaTempo({ dados, hoje, satelite, fase, duracaoMs }: { dados: DadosTel
   const dias = (p?.dias ?? []).filter((d) => differenceInCalendarDays(dia(d.data), hoje) >= 0).slice(0, 5)
 
   const temEstacoes = dados.clima.length > 0
-  const porHora = chuvaPorHoraNasEstacoes(dados.clima)
-  const serie = chuvaHoraAHora(dados.clima)
-  const noDia = chuvaDas24hNasEstacoes(dados.clima, serie)
-  const choveuNoDia = (serie ?? []).some((h) => (h.mm ?? 0) >= 0.2)
-  const ordem = daEsquerdaParaDireita(dados.clima)
-  const taxas = ordem.filter((e) => e.chuvaAgora != null)
-  const totais = ordem.filter((e) => e.chuva24h != null)
+  const dia24h = linhaDas24h(dados.clima, chuvaHoraAHora(dados.clima))
   // sem estação no município, quem fala do chão é a estimativa do modelo do tempo (o mapa mostra a mesma frase no meio dele)
   const modelo = chuva24h(p?.chuva24h)
+  const agora = temEstacoes
+    ? chuvaDeAgora(dados.clima)
+    : { tom: modelo.tom, frase: modelo.frase, apoio: p?.chuva24h != null ? "Estimativa do modelo do tempo: não há estação no município" : null }
 
   const sat = typeof satelite === "object" ? satelite : null
-  // sem imagem do satélite as nuvens não entram: as estações ficam com a cena até o fim
-  const ateOFim = (desde: number) => duracaoMs - desde
-  const tomAgora = [temEstacoes ? porHora.tom : modelo.tom, temEstacoes ? noDia.tom : "neutro", sat?.tom ?? "neutro"].reduce(pior)
+  const textoSat = sat ? sat.frase : satelite === "carregando" ? "Procurando a imagem" : "Sem imagem nova"
+  const tomAgora = [agora.tom, temEstacoes ? dia24h.tom : "neutro", sat?.tom ?? "neutro"].reduce(pior)
   return (
     <>
-      <Bloco titulo="Como está agora" cor={COR.agua} tom={tomAgora} ordem={0}>
-        <div className="space-y-3">
-          {temEstacoes ? (
-            <>
-              <Etapa
-                rotulo="Chuva por hora"
-                ativa={fase === "hora"}
-                duracaoMs={ETAPA_MS.hora}
-                frase={porHora.frase}
-                apoio={porHora.apoio}
-                detalhe={
-                  <>
-                    {taxas.length > 1 && taxas.some((e) => (e.chuvaAgora as number) > 0) && (
-                      <div className="pt-3">
-                        <Barras
-                          cor="var(--color-water)"
-                          altura={20}
-                          itens={taxas.map((e) => {
-                            const v = e.chuvaAgora as number
-                            return { valor: v, texto: `${num(v)} mm/h` }
-                          })}
-                        />
-                      </div>
-                    )}
-                    <Escala fundo={DEGRADE_ESTACOES} />
-                  </>
-                }
-              />
-              <Etapa
+      <Bloco titulo="Agora" cor={COR.agua} tom={tomAgora} ordem={0}>
+        <Frase frase={agora.frase} apoio={agora.apoio} />
+        {(temEstacoes || satelite != null) && (
+          <div className="mt-4 space-y-1">
+            {temEstacoes && (
+              <LinhaDoAgora
                 rotulo="Últimas 24 horas"
-                ativa={fase === "dia"}
-                duracaoMs={sat ? ETAPA_MS.dia : ateOFim(ETAPA_MS.hora)}
-                frase={noDia.frase}
-                apoio={noDia.apoio}
-                detalhe={
-                  <>
-                    {serie && choveuNoDia ? (
-                      <SerieDeHoras serie={serie} />
-                    ) : (
-                      !serie && totais.length > 1 && totais.some((e) => (e.chuva24h as number) >= 0.2) && (
-                        <div className="pt-3">
-                          <Barras
-                            cor="var(--color-water)"
-                            altura={20}
-                            // sem nome (C41): cada barra é um círculo do mapa, na mesma ordem (oeste para leste) e com o mesmo valor
-                            itens={totais.map((e) => {
-                              const v = e.chuva24h as number
-                              return { valor: v, texto: `${num(v)} mm` }
-                            })}
-                          />
-                        </div>
-                      )
-                    )}
-                    <Escala fundo={DEGRADE_ESTACOES} />
-                  </>
-                }
+                texto={dia24h.texto}
+                noMapa={fase === "dia"}
+                // sem imagem do satélite as nuvens não entram: os círculos ficam com a cena até o fim
+                duracaoMs={sat ? ETAPA_MS.dia : duracaoMs}
               />
-            </>
-          ) : (
-            <Etapa
-              rotulo="Pelo modelo do tempo"
-              ativa={fase !== "nuvens"}
-              duracaoMs={sat ? ETAPA_MS.hora + ETAPA_MS.dia : null}
-              frase={modelo.frase}
-              apoio={p?.chuva24h != null ? "Estimativa: não há estação no município" : null}
-            />
-          )}
-          {satelite != null && (
-            <Etapa
-              rotulo="Nuvens no satélite"
-              ativa={fase === "nuvens"}
-              // sem imagem nova não há a vez das nuvens: a etapa fica numa linha só, dizendo isso
-              duracaoMs={sat ? ateOFim(ETAPA_MS.hora + ETAPA_MS.dia) : ETAPA_MS.hora}
-              frase={sat ? sat.frase : satelite === "carregando" ? "Procurando a imagem do satélite" : "Sem imagem nova do satélite"}
-              detalhe={
-                sat && (
-                  <>
-                    <LinhaDasNuvens s={sat} />
-                    <Escala fundo={DEGRADE_NUVENS} fim={sat.classes.includes("tempestade") ? <Tempestade /> : null} />
-                  </>
-                )
-              }
-            />
-          )}
-        </div>
+            )}
+            {satelite != null && (
+              <LinhaDoAgora rotulo="Satélite" texto={textoSat} noMapa={fase === "nuvens"} duracaoMs={sat ? duracaoMs - ETAPA_MS.dia : null} />
+            )}
+          </div>
+        )}
       </Bloco>
       {p && (
-        <Bloco titulo="Vai chover?" cor={COR.agua} tom={vai.tom} ordem={1}>
+        <Bloco titulo="Previsão" cor={COR.agua} tom={vai.tom} ordem={1}>
           {/* a frase diz o dia, e a barra acesa é esse dia: o olho vai da frase à barra sem procurar (vaiChover). O apoio só aparece
               quando outro dia tem chuva forte */}
           <Frase frase={vai.frase} apoio={vai.apoio} />
@@ -1166,7 +981,7 @@ function Andamento({ total, atual, cor, duracaoMs }: { total: number; atual: num
 }
 
 
-export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "hora", passo = 0 }: { cena: Cena; dados: DadosTela; hoje: Date; satelite?: SateliteDaCena; fase?: FaseChuva; passo?: number }) {
+export function CorpoDaCena({ cena, dados, hoje, satelite = null, fase = "dia", passo = 0 }: { cena: Cena; dados: DadosTela; hoje: Date; satelite?: SateliteDaCena; fase?: FaseChuva; passo?: number }) {
   switch (cena.id) {
     case "abertura": return <CenaAbertura dados={dados} hoje={hoje} />
     case "tempo": return <CenaTempo dados={dados} hoje={hoje} satelite={satelite} fase={fase} duracaoMs={cena.segundos * 1000} />

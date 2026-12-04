@@ -415,7 +415,7 @@ export function vaiChover(
   return { tom: "ok", frase: "Sem chuva nos próximos dias", apoio: null, destaque: null }
 }
 
-/** o que o satélite disse, já em frase (lib/tela/nuvens.ts, fraseDoSatelite), para a etapa do satélite em "Como está agora" */
+/** o que o satélite disse, já em frase (lib/tela/nuvens.ts, fraseDoSatelite), para a linha do satélite em "Agora" */
 export interface SateliteAgora {
   tom: Tom
   frase: string
@@ -435,22 +435,33 @@ export interface RespostaChuva {
 }
 
 /**
- * A etapa "Chuva por hora" de "Como está agora": a intensidade que cada estação mediu na última leitura (o que a estação do
- * Weather Underground chama de taxa de chuva, em mm por hora). As estações são lidas de hora em hora ou mais espaçado, para caber
- * na cota: a frase diz de quando é a leitura, nunca "agora" sem ser.
+ * "Está chovendo?", a frase grande do "Agora" (pedido: "exige pensar demais pra compreender"): em palavras, sem mm por hora. A
+ * força vem da maior intensidade medida (INMET); o apoio diz onde e de quando é a leitura
  */
-export function chuvaPorHoraNasEstacoes(clima: EstacaoClima[]): RespostaChuva {
+export function chuvaDeAgora(clima: EstacaoClima[]): RespostaChuva {
   const lidas = clima.filter((e) => e.chuvaAgora != null && Number.isFinite(e.chuvaAgora))
-  if (lidas.length === 0) return { tom: "neutro", frase: "Sem leitura das estações", apoio: null }
+  if (lidas.length === 0) return { tom: "neutro", frase: "Sem leitura de chuva agora", apoio: null }
   const quando = new Date(lidas.reduce((m, e) => (e.leituraEm > m ? e.leituraEm : m), lidas[0].leituraEm))
-  const naLeitura = `na leitura das ${horaCheia(quando)}`
   const chovendo = lidas.filter((e) => (e.chuvaAgora as number) > 0)
-  if (chovendo.length === 0) return { tom: "ok", frase: "Sem chuva nas estações", apoio: `Na leitura das ${horaCheia(quando)}` }
+  if (chovendo.length === 0) return { tom: "ok", frase: "Não está chovendo", apoio: `Na leitura das ${horaCheia(quando)}` }
   const maior = Math.max(...chovendo.map((e) => e.chuvaAgora as number))
   const nome = maior >= CHUVA_FORTE_HORA ? "forte" : maior >= CHUVA_MODERADA_HORA ? "moderada" : "fraca"
-  const onde = lidas.length > 1 ? `em ${chovendo.length} de ${lidas.length} estações` : "na estação"
-  const ate = chovendo.length > 1 ? "Até " : ""
-  return { tom: nome === "forte" ? "atencao" : "ok", frase: `Chuva ${nome} ${onde}`, apoio: `${ate}${numero(maior)} mm por hora, ${naLeitura}` }
+  const onde = lidas.length > 1 ? `Em ${chovendo.length} de ${lidas.length} estações` : "Na estação"
+  return { tom: nome === "forte" ? "atencao" : "ok", frase: `Chuva ${nome} agora`, apoio: `${onde}, na leitura das ${horaCheia(quando)}` }
+}
+
+/** as últimas 24 horas numa linha só: quanto choveu e, com a série hora a hora, entre que horas ("Choveu até 1 mm, das 2h às 4h") */
+export function linhaDas24h(clima: EstacaoClima[], serie: HoraDaSerie[] | null): { tom: Tom; texto: string } {
+  const r = chuvaDas24hNasEstacoes(clima, serie)
+  const h = r.tom === "neutro" || r.frase === "Não choveu" ? null : horasDaChuva(serie)
+  return { tom: r.tom, texto: h ? `${r.frase}, das ${h.de} às ${h.ate}` : r.frase }
+}
+
+/** a primeira e a última hora com chuva na série ("2h" e "4h": das 2h às 4h); null sem série ou sem chuva nela */
+function horasDaChuva(serie: HoraDaSerie[] | null): { de: string; ate: string } | null {
+  const comChuva = (serie ?? []).filter((h) => (h.mm ?? 0) >= 0.2)
+  if (comChuva.length === 0) return null
+  return { de: horaCheia(comChuva[0].inicio), ate: horaCheia(new Date(comChuva[comChuva.length - 1].inicio.getTime() + HORA_MS)) }
 }
 
 /** uma hora da série do município: quando ela começou e o maior registro entre as estações (null: nenhuma estação leu essa hora) */
@@ -493,10 +504,8 @@ export function chuvaDas24hNasEstacoes(clima: EstacaoClima[], serie: HoraDaSerie
   const f = forcaDaChuva(maior)
   const ate = medidas.length > 1 ? "até " : ""
   const frase = f ? `Chuva ${f.nome}: ${ate}${mm(maior)}` : `Choveu ${ate}${mm(maior)}`
-  const comChuva = (serie ?? []).filter((h) => (h.mm ?? 0) >= 0.2)
-  const apoio = comChuva.length
-    ? `Entre ${horaCheia(comChuva[0].inicio)} e ${horaCheia(new Date(comChuva[comChuva.length - 1].inicio.getTime() + HORA_MS))}`
-    : medidas.length > 1 ? `O maior registro entre ${medidas.length} estações` : null
+  const h = horasDaChuva(serie)
+  const apoio = h ? `Entre ${h.de} e ${h.ate}` : medidas.length > 1 ? `O maior registro entre ${medidas.length} estações` : null
   return { tom: f?.tom ?? "ok", frase, apoio }
 }
 
@@ -543,13 +552,6 @@ export function intensidadeCalor(t: number | null): number | null {
  * 0 (seco) a 1 (cheio): quanto o círculo da estação é azul; null sem leitura. Raiz, e não reta: 2 mm já é chuva que se nota, e
  * 25 mm ou 60 mm são os dois "muita chuva".
  */
-/** a intensidade da chuva por hora para a cor do círculo: cheia na chuva forte (10 mm/h) */
-export function intensidadeChuvaHora(mmh: number | null): number | null {
-  if (mmh == null || !Number.isFinite(mmh)) return null
-  if (mmh <= 0) return 0
-  return entre0e1(Math.sqrt(mmh / CHUVA_FORTE_HORA))
-}
-
 export function intensidadeChuva(mm: number | null): number | null {
   if (mm == null || !Number.isFinite(mm)) return null
   if (mm < 0.2) return 0
