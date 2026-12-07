@@ -58,7 +58,7 @@ export interface VisualStyle {
 
 export interface LayerVisualConfig extends VisualStyle { // Allow direct properties for backward compatibility
     charts?: LayerChartConfig[];
-    category: 'Monitoramento' | 'Operacional' | 'Infraestrutura' | 'Base Territorial';
+    category: 'Monitoramento' | 'Operacional' | 'Rios' | 'Infraestrutura' | 'Base Territorial';
     mapDisplay?: "latest" | "all" | "date_filter";
     dateFilter?: boolean;
     mapMarker?: MapMarkerConfig; // Deprecated but kept for compatibility

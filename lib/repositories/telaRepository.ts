@@ -363,15 +363,16 @@ export async function lerFormosoTela(organizationId: string): Promise<FormosoTel
 }
 
 /**
- * os rios principais (os que se chamam "Rio", sem os córregos), da camada dos rios da região (migration 0020), simplificados para a
- * TV: ficam sempre à vista e o da vez acende na cena dos rios. Sem a camada, vazia
+ * os rios principais (os que se chamam "Rio", sem os córregos), simplificados para a TV: ficam sempre à vista e o da vez acende na
+ * cena dos rios. Vêm das camadas de cada rio (migration 0025, uma por rio, marcadas `source = rios-principais`) ou, antes dela
+ * rodar, da camada única dos rios (0020). Sem nenhuma, vazia
  */
 export async function lerLinhasDosRios(regiaoId: number): Promise<LinhaDeRio[]> {
   const r = await db.execute<{ nome: string; geometria: Geometry }>(sql`
     SELECT d.properties->>'nome' AS nome, ST_AsGeoJSON(ST_SimplifyPreserveTopology(ST_Transform(d.geom, 4674), 0.0003), 4)::json AS geometria
     FROM monitoramento.layer_catalog c
     JOIN monitoramento.layer_data d ON d.layer_id = c.id
-    WHERE c.regiao_id = ${regiaoId} AND c.slug = 'rios-bonito'
+    WHERE c.regiao_id = ${regiaoId} AND (c.slug = 'rios-bonito' OR c.schema_config->>'source' = 'rios-principais')
       AND d.properties->>'nome' LIKE 'Rio %'
   `)
   return r.rows.filter((l) => l.geometria).map((l) => ({ nome: l.nome, geometria: l.geometria }))

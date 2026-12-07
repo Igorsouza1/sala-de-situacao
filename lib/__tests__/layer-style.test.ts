@@ -158,6 +158,10 @@ describe('applyEdit e readEdit', () => {
     expect(readEdit({ name: 'x', visualConfig: { category: 'Outra' } }).category).toBe('Base Territorial')
     expect(readEdit({ name: 'x', visualConfig: null }).category).toBe('Base Territorial')
   })
+
+  it('um rio continua na seção Rios ao ser editado', () => {
+    expect(readEdit({ name: 'Rio Formoso', visualConfig: { category: 'Rios' } }).category).toBe('Rios')
+  })
 })
 
 describe('editableFields', () => {

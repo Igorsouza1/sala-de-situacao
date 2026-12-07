@@ -46,6 +46,11 @@ const folderOf = (layout: MapLayout, id: string) => {
 const rootKinds = (layout: MapLayout) => layout.items.map((i) => (i.kind === 'folder' ? `[${i.id}]` : i.slug))
 
 describe('defaultLayout', () => {
+  it('Rios fica entre Monitoramento e Base Territorial', () => {
+    const layout = defaultLayout([...catalog, L('rio-a', { category: 'Rios' })])
+    expect(rootKinds(layout).slice(0, 4)).toEqual(['[cat:Operacional]', '[cat:Monitoramento]', '[cat:Rios]', '[cat:Base Territorial]'])
+  })
+
   it('abre com uma pasta por categoria, na ordem Operacional, Monitoramento, Base, Infraestrutura, Uploads', () => {
     const layout = defaultLayout(catalog)
     expect(layout.items.map((i) => (i.kind === 'folder' ? i.name : i.slug))).toEqual([
@@ -127,6 +132,28 @@ describe('reconcileLayout', () => {
     const saved = deleteFolder(defaultLayout(catalog), 'cat:Base Territorial')
     const out = reconcileLayout(saved, [...catalog, L('nascentes', { category: 'Base Territorial' })])
     expect(out.items[0]).toEqual({ kind: 'layer', slug: 'nascentes' })
+  })
+
+  it('uma categoria que a pessoa nunca viu chega como pasta, no lugar do padrão, com a ordem do catálogo', () => {
+    const saved = defaultLayout(catalog)
+    // o catálogo vai de baixo para cima: o último fica no topo da pasta
+    const rios = [L('rio-sucuri', { category: 'Rios' }), L('rio-miranda', { category: 'Rios' }), L('rio-bacuri', { category: 'Rios' })]
+    const out = reconcileLayout(saved, [...catalog, ...rios])
+    expect(rootKinds(out)).toEqual(['[cat:Operacional]', '[cat:Monitoramento]', '[cat:Rios]', '[cat:Base Territorial]', '[cat:Infraestrutura]', '[cat:Uploads]'])
+    expect(folderOf(out, 'cat:Rios').layers.map((l) => l.slug)).toEqual(['rio-bacuri', 'rio-miranda', 'rio-sucuri'])
+    expect(folderOf(out, 'cat:Rios').open).toBe(true)
+  })
+
+  it('a pasta da categoria nova vai para o fim quando nenhuma pasta da pessoa vem depois dela', () => {
+    const saved: MapLayout = { v: 1, items: [{ kind: 'folder', id: 'cat:Operacional', name: 'Operacional', open: true, layers: [{ slug: 'acoes' }] }] }
+    const out = reconcileLayout(saved, [L('acoes', { category: 'Operacional' }), L('rio-a', { category: 'Rios' })])
+    expect(rootKinds(out)).toEqual(['[cat:Operacional]', '[cat:Rios]'])
+  })
+
+  it('categoria que a pessoa já tem, mesmo sem a pasta, não ganha pasta de novo', () => {
+    const saved = deleteFolder(defaultLayout(catalog), 'cat:Base Territorial')
+    const out = reconcileLayout(saved, [...catalog, L('nascentes', { category: 'Base Territorial' })])
+    expect(out.items.some((i) => i.kind === 'folder' && i.id === 'cat:Base Territorial')).toBe(false)
   })
 
   it('importada por arrastar: vetor cai solto no topo, raster cai solto no fim', () => {
