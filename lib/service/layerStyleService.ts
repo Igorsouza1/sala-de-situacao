@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { findLayerEntryBySlug, updateLayerEntry } from '@/lib/repositories/layerRepository'
 import { LAYER_CATEGORIES, applyEdit, hasIconRule, isHexColor, layerShape, type LayerEdit } from '@/lib/layer-style'
+import { canBeRecorte } from '@/lib/recorte'
 
 // Edição da aparência de uma camada do catálogo (DESIGN.md 13.3). O `slug` nunca muda: o código decide comportamento por ele.
 
@@ -26,6 +27,7 @@ export const layerEditSchema = z.object({
     .record(z.string().trim().min(1).max(80), z.string().regex(/^[a-z0-9-]{1,40}$/, 'Ícone inválido.'))
     .refine((r) => Object.keys(r).length <= 100, 'Áreas demais para editar de uma vez.')
     .optional(),
+  recorte: z.boolean().optional(),
 })
 
 export class LayerEditError extends Error {
@@ -63,6 +65,11 @@ export async function updateLayerEdit(slug: string, edit: LayerEdit, actor: Acto
   // ícone por área só existe onde há regra por valor; do contrário o pedido seria gravado e o mapa nunca o leria
   if (edit.ruleIcons && Object.keys(edit.ruleIcons).length > 0 && !hasIconRule(vc)) {
     throw new LayerEditError(400, 'Esta camada não tem ícone por área para editar.')
+  }
+
+  // recorte (lib/recorte.ts): só camada de áreas guardada em layer_data; marcar outra gravaria um filtro que o servidor recusaria
+  if (edit.recorte && !canBeRecorte(entry.schemaConfig as any, edit.style.shape)) {
+    throw new LayerEditError(400, 'Só uma camada de áreas enviada para o mapa pode servir de recorte.')
   }
 
   const visualConfig = applyEdit(vc, edit)

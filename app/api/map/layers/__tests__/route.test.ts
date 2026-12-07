@@ -12,6 +12,7 @@ jest.mock("@/db", () => ({ db: { execute: jest.fn().mockResolvedValue({ rows: []
 jest.mock("@/lib/api/require-region", () => ({ getAccessibleRegionIdsForUser: jest.fn().mockResolvedValue([11]) }));
 jest.mock("@/lib/service/layerService", () => ({
   getAllLayers: jest.fn().mockResolvedValue([]),
+  resolveRecorte: jest.fn(),
 }));
 
 import { db } from "@/db";
@@ -78,5 +79,35 @@ describe("GET /api/map/layers", () => {
     const [, startDate, endDate] = (layerService.getAllLayers as jest.Mock).mock.calls[0];
     expect(startDate).toBeInstanceOf(Date);
     expect(endDate).toBeInstanceOf(Date);
+  });
+
+  describe("recorte (filtro Onde)", () => {
+    beforeEach(() => mockUser({ id: "u1", email: "a@b.com", app_metadata: { tenant_id: TENANT } }));
+
+    it("sem recorte, não filtra", async () => {
+      await GET(makeRequest());
+      expect(layerService.resolveRecorte).not.toHaveBeenCalled();
+      expect((layerService.getAllLayers as jest.Mock).mock.calls[0][7]).toBeUndefined();
+    });
+
+    it("recorte válido da organização: passa o id da camada-recorte", async () => {
+      (layerService.resolveRecorte as jest.Mock).mockResolvedValue({ id: 42, name: "Bacia do Rio da Prata" });
+      await GET(makeRequest({ recorte: "bacia-rio-da-prata" }));
+      expect(layerService.resolveRecorte).toHaveBeenCalledWith("bacia-rio-da-prata", TENANT);
+      expect((layerService.getAllLayers as jest.Mock).mock.calls[0][7]).toBe(42);
+    });
+
+    it("recorte que não existe para a pessoa: 400, e não mostra a região toda calado", async () => {
+      (layerService.resolveRecorte as jest.Mock).mockResolvedValue(null);
+      const res = await GET(makeRequest({ recorte: "de-outra-org" }));
+      expect(res.status).toBe(400);
+      expect(layerService.getAllLayers).not.toHaveBeenCalled();
+    });
+
+    it("valor que não é nome de camada: 400 antes de qualquer consulta", async () => {
+      const res = await GET(makeRequest({ recorte: "x'; drop" }));
+      expect(res.status).toBe(400);
+      expect(layerService.resolveRecorte).not.toHaveBeenCalled();
+    });
   });
 });

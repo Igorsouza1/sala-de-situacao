@@ -124,6 +124,8 @@ interface LayersPanelProps extends LayerManagerProps {
   onReset: () => void
   /** o que cada camada põe no mapa (áreas, trechos, pontos), pela geometria: o "No mapa agora" diz em palavras */
   kinds?: Record<string, GeometryKind>
+  /** a área do filtro "Onde", quando há uma: o "No mapa agora" diz que os números são só de dentro dela */
+  recorteName?: string | null
   /** o editor de uma camada: quando existe, ocupa o painel no lugar da lista (a pessoa vê de onde veio: 8.4) */
   editing?: ReactNode
   /** a organização da pessoa (13.1): pastas e ordem. Sem ela (o catálogo ainda chega) a lista agrupa por categoria. */
@@ -137,7 +139,7 @@ interface LayersPanelProps extends LayerManagerProps {
   }
 }
 
-export function LayersPanel({ basemap, shownBasemap, onBasemapChange, onReset, kinds, editing, tree, ...layerProps }: LayersPanelProps) {
+export function LayersPanel({ basemap, shownBasemap, onBasemapChange, onReset, kinds, recorteName, editing, tree, ...layerProps }: LayersPanelProps) {
   const unavailable = basemap !== shownBasemap
   // quais camadas com áreas estão abertas: vive aqui (e não na lista) porque a lista é desmontada enquanto o editor está aberto,
   // e a pessoa precisa voltar para onde estava (8.4)
@@ -170,6 +172,7 @@ export function LayersPanel({ basemap, shownBasemap, onBasemapChange, onReset, k
       activeLayers={layerProps.activeLayers}
       counts={layerProps.counts}
       kinds={kinds}
+      recorteName={recorteName}
       status={layerProps.status}
       filterNotes={layerProps.filterNotes}
       onLayerToggle={layerProps.onLayerToggle}

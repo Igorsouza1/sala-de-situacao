@@ -1,5 +1,6 @@
 import { BASEMAP_KEYS, type BasemapKey } from './basemaps'
 import type { AreaFilter, DateIntent, PresetId } from './filters'
+import { isRecorteSlug } from '@/lib/recorte'
 import { BLOCK_FONTS, BLOCK_SIZES, BLOCK_STYLES, MAX_BLOCKS, MAX_BLOCK_CHARS, clampPos, type MapBlock, TITLE_ALIGNS, type TitleAlign, DEFAULT_GRID_LEVEL, DEFAULT_GRID_NUMBERS, DEFAULT_MARKER_LOOK, DEFAULT_NORTH_STYLE, DEFAULT_SHOW, GRID_NUMBERS, MARKER_LOOKS, NORTH_STYLES, PART_IDS, PRINT_BASEMAPS, clampGridLevel, type GridNumbers, type MarkerLook, type NorthStyle, type Part } from './gerar-mapa'
 import type { GridFormat } from './grid'
 import { isLegendOpacity, type LegendOpacity } from './legend-opacity'
@@ -24,6 +25,8 @@ export interface RegionPrefs {
   fauna?: { heatmap: boolean; locations: boolean }
   date?: DateIntent
   area?: AreaFilter
+  /** filtro "Onde" (lib/recorte.ts): a camada-recorte escolhida; null é "a região toda" escolhida de propósito */
+  recorte?: string | null
   camera?: Camera
 }
 
@@ -85,6 +88,7 @@ export function readRegionPrefs(regiaoId?: number, store: Store | null = browser
     if (date) prefs.date = date
     const area = cleanArea(json.area)
     if (area) prefs.area = area
+    if (json.recorte === null || isRecorteSlug(json.recorte)) prefs.recorte = json.recorte
     const camera = cleanCamera(json.camera)
     if (camera) prefs.camera = camera
     return prefs

@@ -20,6 +20,8 @@ interface OnMapCardProps {
   activeLayers: string[]
   counts?: Record<string, number>
   kinds?: Record<string, GeometryKind>
+  /** a área do filtro "Onde" (lib/recorte.ts), quando há uma */
+  recorteName?: string | null
   status?: Record<string, LayerStatus>
   filterNotes?: Record<string, FilterNote>
   onLayerToggle: (slug: string, isChecked: boolean) => void
@@ -27,7 +29,7 @@ interface OnMapCardProps {
   onHideAll: () => void
 }
 
-export function OnMapCard({ options, layout, activeLayers, counts, kinds, status, filterNotes, onLayerToggle, onGroupToggle, onHideAll }: OnMapCardProps) {
+export function OnMapCard({ options, layout, activeLayers, counts, kinds, recorteName, status, filterNotes, onLayerToggle, onGroupToggle, onHideAll }: OnMapCardProps) {
   // a ordem da pilha (o que está em cima na lista está em cima no mapa); o que ainda não entrou na organização vem por último
   const ordered = useMemo(() => {
     if (!layout) return options
@@ -61,9 +63,13 @@ export function OnMapCard({ options, layout, activeLayers, counts, kinds, status
     <PanelCard
       title="No mapa agora"
       caption={
-        <span key={shown === 0 ? 'vazio' : 'cheio'} className="animate-text-in block">
-          {shown === 0 ? 'Nada ligado. Ligue uma camada na lista.' : 'Na ordem do mapa: a de cima primeiro.'}
-        </span>
+        // com um recorte, a frase diz que tudo aqui é só de dentro da área (o filtro mora em Filtros, longe deste cartão)
+        (() => {
+          const text = shown === 0
+            ? 'Nada ligado. Ligue uma camada na lista.'
+            : recorteName ? `Só o que está em ${recorteName}. A de cima primeiro.` : 'Na ordem do mapa: a de cima primeiro.'
+          return <span key={text} className="animate-text-in block">{text}</span>
+        })()
       }
     >
       <ul aria-label="Camadas ligadas">

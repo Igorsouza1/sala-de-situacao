@@ -99,6 +99,7 @@ import {
 import { useFinePointer } from './helpers/use-fine-pointer'
 import { useLayerLayout } from './useLayerLayout'
 import { useLayerStack } from './useLayerStack'
+import { RecorteMask } from './RecorteMask'
 import { ExploreHighlight } from './ExploreHighlight'
 import type { ConsultaBounds, ConsultaItem, ConsultaSelection } from '@/types/map-consulta'
 import bbox from '@turf/bbox'
@@ -118,6 +119,7 @@ import { PrismCursor } from './PrismCursor'
 import { UserAvatarMenu } from './UserAvatarMenu'
 import { SituacaoPanel } from '@/components/situacao/SituacaoPanel'
 import { alvoDaCamada, recorteDoClique, type Alvo, type Recorte } from '@/components/situacao/alvo'
+import { canBeRecorte, isRecorte } from '@/lib/recorte'
 import {
   BASEMAP_MAX_ZOOM,
   DEFAULT_BASEMAP,
@@ -154,7 +156,9 @@ const _cache: {
   data: Record<string, MapFeatureCollection>
   dateFilterKey: string
   areaFilterKey: string
-} = { layers: [], data: {}, dateFilterKey: '', areaFilterKey: '' }
+  /** o recorte do filtro "Onde" com que os dados em cache foram buscados ('' = a região toda) */
+  recorteKey: string
+} = { layers: [], data: {}, dateFilterKey: '', areaFilterKey: '', recorteKey: '' }
 
 // Detecta se um layer deve ser renderizado como HTML markers com ícones Lucide.
 // Condição 1: visual_config.maplibre.type === 'icon-marker'  (flag explícita MapLibre)
@@ -248,6 +252,8 @@ export default function MapLibreMap({
     minArea?: number
     maxArea?: number
   }>(() => saved.area ?? {})
+  // filtro "Onde" (lib/recorte.ts): a camada-recorte escolhida; null é a região toda
+  const [recorte, setRecorte] = useState<string | null>(() => saved.recorte ?? null)
   const fetchingRef = useRef<Set<string>>(new Set())
   const initializedRef = useRef(false)
 
@@ -520,6 +526,16 @@ export default function MapLibreMap({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [regiaoId])
 
+  // As áreas do filtro "Onde": as camadas que quem administra marcou como recorte. O recorte salvo só vale se ainda está entre elas
+  // (a marca pode ter saído); senão o mapa mostra a região toda, sem pedir ao servidor um recorte que ele recusaria.
+  const recortes = useMemo(
+    () => layers
+      .filter((l) => isRecorte(l.visualConfig as any) && (l.schemaConfig as any)?.sourceType !== 'table')
+      .map((l) => ({ slug: l.slug, name: l.name.trim() })),
+    [layers],
+  )
+  const activeRecorte = recorte && recortes.some((r) => r.slug === recorte) ? recorte : null
+
   // ── Fetch single layer GeoJSON (called lazily on toggle) ─────────────────
   const fetchLayerData = useCallback(async (slug: string) => {
     if (fetchingRef.current.has(slug)) return
@@ -535,10 +551,14 @@ export default function MapLibreMap({
       if (areaFilter.maxArea !== undefined)
         params.append('maxArea', String(areaFilter.maxArea))
 
+      if (activeRecorte) params.append('recorte', activeRecorte)
+
       if (regiaoId) params.append('regiao_id', String(regiaoId))
       const response = await fetch(`/api/map/layers/${slug}?${params.toString()}`)
       if (response.ok) {
         const dto: LayerResponseDTO = await response.json()
+        // a pessoa trocou o "Onde" enquanto isto chegava: o dado é da área de antes e não entra (a busca nova já foi pedida)
+        if (_cache.recorteKey !== (activeRecorte ?? '')) return
         enqueueLayerData(slug, dto.data)
         setFailedLayers((prev) => prev.filter((s) => s !== slug))
       } else {
@@ -559,6 +579,7 @@ export default function MapLibreMap({
     dateFilter.endDate?.toISOString(),
     areaFilter.minArea,
     areaFilter.maxArea,
+    activeRecorte,
   ])
 
   // Limpa cache do módulo quando região muda (navegação entre regiões no admin)
@@ -567,6 +588,7 @@ export default function MapLibreMap({
     _cache.data = {}
     _cache.dateFilterKey = ''
     _cache.areaFilterKey = ''
+    _cache.recorteKey = ''
     fitBoundsDone.current = false
     initializedRef.current = false
     setLayers([])
@@ -692,6 +714,48 @@ export default function MapLibreMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [areaFilter.minArea, areaFilter.maxArea])
 
+  // Filtro "Onde": trocar a área muda o que TODA camada traz, então todo o cache sai e as ligadas são buscadas de novo (o efeito abaixo).
+  // Vem antes do carregamento preguiçoso: na mesma passada, o cache já está limpo quando ele pede.
+  useEffect(() => {
+    const key = activeRecorte ?? ''
+    if (_cache.recorteKey === key) return
+    _cache.recorteKey = key
+    _cache.data = {}
+    pendingBatch.current = {}
+    fetchingRef.current.clear()
+    if (batchTimer.current) { clearTimeout(batchTimer.current); batchTimer.current = null }
+    setLayerData({})
+  }, [activeRecorte])
+
+  // O desenho do recorte (contorno e o resto esmaecido): as áreas da camada-recorte, buscadas inteiras (sem recorte nelas)
+  const [recorteShape, setRecorteShape] = useState<MapFeatureCollection | null>(null)
+  const fitRecorte = useRef(false)
+  useEffect(() => {
+    if (!activeRecorte) { setRecorteShape(null); return }
+    let alive = true
+    const params = new URLSearchParams()
+    if (regiaoId) params.append('regiao_id', String(regiaoId))
+    fetch(`/api/map/layers/${activeRecorte}?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((dto: LayerResponseDTO | null) => { if (alive) setRecorteShape(dto?.data ?? null) })
+      .catch(() => { if (alive) setRecorteShape(null) })
+    return () => { alive = false }
+  }, [activeRecorte, regiaoId])
+  // escolheu uma área: o mapa vai até ela (8.4: a pessoa vê para onde foi); ao abrir com uma salva, fica onde ela deixou
+  useEffect(() => {
+    if (!recorteShape || !fitRecorte.current || !mapRef.current) return
+    fitRecorte.current = false
+    const [w, s, e, n] = bbox(recorteShape as any)
+    if (![w, s, e, n].every(Number.isFinite)) return
+    mapRef.current.fitBounds([[w, s], [e, n]], { padding: 60, duration: 1200, linear: true, ...cameraFor(viewModeRef.current) })
+  }, [recorteShape])
+  const handleRecorteChange = useCallback((slug: string | null) => {
+    setRecorte(slug)
+    saveRegionPrefs(regiaoId, { recorte: slug })
+    fitRecorte.current = slug !== null
+    if (slug === null) handleFitRegion()
+  }, [regiaoId, handleFitRegion])
+
   // Lazy load: fetch data for visible parent slugs not yet in cache
   useEffect(() => {
     const parentSlugs = new Set<string>()
@@ -797,6 +861,7 @@ export default function MapLibreMap({
     const [s, e] = datesFromIntent({ kind: 'preset', id: 'year' }, new Date())
     setDateFilter(s, e)
     setAreaFilter({})
+    setRecorte(null)
     viewModeRef.current = '2d'
     setViewMode('2d')
     handleFitRegion()
@@ -2011,6 +2076,7 @@ export default function MapLibreMap({
           ]
         })}
 
+        {activeRecorte && recorteShape && <RecorteMask shape={recorteShape as any} basemap={shownBasemap} />}
         {(exploreFeature?.geometry ?? situacaoDestaque) && <ExploreHighlight geometry={(exploreFeature?.geometry ?? situacaoDestaque)!} basemap={shownBasemap} />}
         {legendFlash && !legendFlash.blink && <LegendFlash features={legendFlash.features} on={legendFlash.on} basemap={shownBasemap} />}
 
@@ -2299,6 +2365,7 @@ export default function MapLibreMap({
                   error={saveLayerError}
                   iconLocked={!!(layers.find((l) => l.slug === draft.slug)?.visualConfig as any)?.rules?.length}
                   hiddenOnMap={!isLayerOn(draft.slug, visibleLayers)}
+                  recorteAllowed={(() => { const l = layers.find((x) => x.slug === draft.slug); return !!l && canBeRecorte(l.schemaConfig as any, draft.edit.style.shape) })()}
                 />
               )
             }
@@ -2309,13 +2376,14 @@ export default function MapLibreMap({
             onGroupToggle={handleGroupToggle}
             counts={layerCounts}
             kinds={layerKinds}
+            recorteName={recortes.find((r) => r.slug === activeRecorte)?.name ?? null}
             filterNotes={filterNotes}
             status={layerStatus}
             onRetry={handleRetryLayer}
             loading={loadingLayers}
           />
         </DockPanelButton>
-        <DockPanelButton id="filters" icon={LucideIcons.SlidersHorizontal} label="Filtros" motion="slide" badge={activeFilterCount(dateFilter.startDate, dateFilter.endDate, areaFilter)}>
+        <DockPanelButton id="filters" icon={LucideIcons.SlidersHorizontal} label="Filtros" motion="slide" badge={activeFilterCount(dateFilter.startDate, dateFilter.endDate, areaFilter, activeRecorte)}>
           <FiltersPanel
             startDate={dateFilter.startDate}
             endDate={dateFilter.endDate}
@@ -2324,6 +2392,10 @@ export default function MapLibreMap({
             onAreaChange={handleAreaChange}
             dateAffects={dateAffects}
             areaAffects={areaAffects}
+            recortes={recortes}
+            recorte={activeRecorte}
+            onRecorteChange={handleRecorteChange}
+            canSetUpRecorte={isSuperadmin}
           />
         </DockPanelButton>
         <DockPanelButton id="explore" icon={LucideIcons.Search} label="Explorar" motion="grow" side>

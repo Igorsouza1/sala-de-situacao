@@ -9,10 +9,16 @@ describe('activeFilterCount', () => {
     expect(activeFilterCount(jan, dez, {})).toBe(1)
     expect(activeFilterCount(null, null, { minArea: 0 })).toBe(1) // zero hectare ainda é um filtro
     expect(activeFilterCount(jan, null, { maxArea: 50 })).toBe(2)
+    expect(activeFilterCount(null, null, {}, 'Município de Bonito')).toBe(1) // o recorte do "Onde" também conta
+    expect(activeFilterCount(null, null, {}, null)).toBe(0)
   })
 })
 
 describe('filterSummary', () => {
+  it('o recorte vem primeiro: é o que mais muda o mapa', () => {
+    expect(filterSummary(jan, dez, {}, 'Bacia do Rio da Prata')).toBe('Mostrando só em Bacia do Rio da Prata · de 01/01/2026 a 31/12/2026.')
+  })
+
   it('sem filtro, diz que mostra tudo', () => {
     expect(filterSummary(null, null, {})).toBe('Sem filtros: o mapa mostra tudo.')
   })

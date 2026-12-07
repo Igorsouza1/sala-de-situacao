@@ -40,6 +40,8 @@ export interface LayerEdit {
    * Vem da regra por valor do catálogo (`rules` com `styleProperty: 'iconName'`), que é o que o mapa usa para desenhar o marcador.
    */
   ruleIcons?: Record<string, string>
+  /** "Serve de recorte" (lib/recorte.ts): vira uma opção do filtro "Onde". Ausente é não. */
+  recorte?: boolean
 }
 
 type Json = Record<string, any>
@@ -140,6 +142,8 @@ export function readEdit(
     defaultVisibility: typeof vc?.defaultVisibility === 'boolean' ? vc.defaultVisibility : (opts.defaultVisibleFallback ?? false),
     style: readStyle(vc, opts.geometryType),
     ruleIcons: ruleIconsOf(vc),
+    // só quando ligado: ausente e desligado são a mesma coisa, e a comparação "mudou algo?" não pode ver diferença entre eles
+    ...(vc?.recorte === true && { recorte: true }),
   }
 }
 
@@ -202,6 +206,8 @@ export function applyEdit(vc: Json | null | undefined, edit: LayerEdit): Json {
   const out = applyStyle(vc, edit.style)
   out.category = edit.category
   out.defaultVisibility = edit.defaultVisibility
+  if (edit.recorte) out.recorte = true
+  else delete out.recorte
   // ícone de cada área: grava na regra por valor que o mapa já lê, sem mexer nas outras regras nem nas chaves que não mudaram
   const rule = iconRule(out)
   if (rule && edit.ruleIcons) {

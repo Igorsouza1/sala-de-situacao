@@ -4,6 +4,7 @@ import { layerCatalogInMonitoramento } from "@/db/schema";
 import { db } from "@/db";
 import { desc, eq, isNull, or, sql } from "drizzle-orm";
 import { resolveTableLayer, type ResolverSchemaConfig } from "./layer-resolver";
+import { isRecorte } from "../recorte";
 
 // --- HELPER: BUSCAR GRUPOS DISTINTOS ---
 async function getLayerGroups(slug: string, column: string, tenantId?: string | null, regiaoId?: number): Promise<{ id: string, label: string, icon?: string }[]> {
@@ -73,7 +74,7 @@ const EMPTY_COLLECTION: MapFeatureCollection = { type: 'FeatureCollection', feat
  *
  * @param metadataOnly - When true, skips GeoJSON data fetching (for lazy loading boot)
  */
-export async function getLayer(slug: string, tenantId?: string | null, startDate?: Date, endDate?: Date, minArea?: number, maxArea?: number, regiaoId?: number, metadataOnly = false): Promise<LayerResponseDTO | null> {
+export async function getLayer(slug: string, tenantId?: string | null, startDate?: Date, endDate?: Date, minArea?: number, maxArea?: number, regiaoId?: number, metadataOnly = false, recorteLayerId?: number): Promise<LayerResponseDTO | null> {
     try {
         // 1. Busca Metadados no Catálogo
         const catalogEntry = await getLayerCatalog(slug);
@@ -101,7 +102,7 @@ export async function getLayer(slug: string, tenantId?: string | null, startDate
             data = await resolveTableLayer(
                 sc as ResolverSchemaConfig,
                 ((catalogEntry as any).scope ?? 'tenant') as 'tenant' | 'region' | 'global',
-                { tenantId, regiaoId, startDate, endDate, minArea, maxArea },
+                { tenantId, regiaoId, startDate, endDate, minArea, maxArea, recorteLayerId },
             );
         }
 
@@ -125,6 +126,8 @@ export async function getLayer(slug: string, tenantId?: string | null, startDate
                 startDate: shouldFilterDate ? startDate : undefined,
                 endDate: shouldFilterDate ? endDate : undefined,
                 tenantId: dataTenantId,
+                // a camada que mostra só o registro mais recente não se recorta: o recorte poderia escondê-la inteira
+                recorte: recorteLayerId != null && !isLatest ? { layerId: recorteLayerId, tenantId } : undefined,
             });
         }
         } // end if (!metadataOnly)
@@ -182,7 +185,7 @@ export async function getLayer(slug: string, tenantId?: string | null, startDate
  *
  * @param metadataOnly - When true, skips GeoJSON data fetching (for lazy loading boot)
  */
-export async function getAllLayers(tenantId?: string | null, startDate?: Date, endDate?: Date, minArea?: number, maxArea?: number, regiaoId?: number, metadataOnly = false): Promise<LayerResponseDTO[]> {
+export async function getAllLayers(tenantId?: string | null, startDate?: Date, endDate?: Date, minArea?: number, maxArea?: number, regiaoId?: number, metadataOnly = false, recorteLayerId?: number): Promise<LayerResponseDTO[]> {
     // Filter catalog: tenant-owned layers + global layers, including legacy global rows with tenant_id.
     // When no tenantId is provided (superadmin without explicit region), return all.
     const catalogWhere = tenantId
@@ -201,7 +204,7 @@ export async function getAllLayers(tenantId?: string | null, startDate?: Date, e
 
     if (!catalogEntries.length) return [];
 
-    const layerPromises = catalogEntries.map(entry => getLayer(entry.slug, tenantId, startDate, endDate, minArea, maxArea, regiaoId, metadataOnly));
+    const layerPromises = catalogEntries.map(entry => getLayer(entry.slug, tenantId, startDate, endDate, minArea, maxArea, regiaoId, metadataOnly, recorteLayerId));
     const results = await Promise.allSettled(layerPromises);
 
     const validLayers: LayerResponseDTO[] = [];
@@ -215,4 +218,16 @@ export async function getAllLayers(tenantId?: string | null, startDate?: Date, e
     });
 
     return validLayers.sort((a, b) => (a.ordering || 0) - (b.ordering || 0));
+}
+
+/**
+ * O recorte pedido (filtro "Onde", lib/recorte.ts), se a pessoa pode usá-lo: a camada existe para a organização dela, está marcada como
+ * recorte e guarda as áreas em `layer_data`. Qualquer outra coisa é null, e a rota recusa o pedido em vez de mostrar a região toda calada.
+ */
+export async function resolveRecorte(slug: string, tenantId?: string | null): Promise<{ id: number; name: string } | null> {
+    const entry = await getLayerCatalog(slug, tenantId ?? undefined);
+    if (!entry) return null;
+    if (tenantId && entry.scope !== 'global' && entry.tenantId != null && entry.tenantId !== tenantId) return null;
+    if (!isRecorte(entry.visualConfig as any) || (entry.schemaConfig as any)?.sourceType === 'table') return null;
+    return { id: entry.id, name: entry.name };
 }

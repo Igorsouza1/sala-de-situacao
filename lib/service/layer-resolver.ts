@@ -16,6 +16,8 @@ export interface ResolveOptions {
   endDate?: Date;
   minArea?: number;
   maxArea?: number;
+  /** filtro "Onde" (lib/recorte.ts): só o que encosta nas áreas desta camada do catálogo, já autorizada por quem chama */
+  recorteLayerId?: number;
 }
 
 // tableName vem sempre do banco (catalog), nunca do request
@@ -87,6 +89,14 @@ export async function resolveTableLayer(
   if (tableName === 'propriedades') {
     if (options.minArea !== undefined) whereParts.push(sql`num_area >= ${options.minArea}`);
     if (options.maxArea !== undefined) whereParts.push(sql`num_area <= ${options.maxArea}`);
+  }
+
+  // Recorte: a feição entra inteira se encostar em alguma área do recorte (uma propriedade na divisa não é cortada ao meio)
+  if (options.recorteLayerId != null) {
+    whereParts.push(sql`EXISTS (SELECT 1 FROM monitoramento.layer_data rc
+      WHERE rc.layer_id = ${options.recorteLayerId}
+        AND (rc.tenant_id IS NULL OR rc.tenant_id = ${options.tenantId}::uuid)
+        AND ST_Intersects(t.${sql.identifier(geometryColumn)}, rc.geom))`);
   }
 
   const whereClause = whereParts.length
