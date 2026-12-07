@@ -7,8 +7,9 @@
 -- Rios (11): Rio Miranda (262,8 km), Rio Chapena (112,1 km), Rio da Prata (91,1 km), Rio Mimoso (87,0 km), Rio do Peixe (59,1 km), Rio Perdido (50,7 km), Rio Bacuri (34,2 km), Rio Formoso (34,1 km), Rio Sucuri (21,2 km), Rio Salobra (14,0 km), Rio Formosinho (13,5 km).
 --
 -- Só os que se chamam "Rio": sem córregos e sem trechos sem nome. Nada de fora do Município de Bonito e da Bacia do Rio da Prata.
--- Fonte: hidrografia_bonito.regiao_rios_combinados (banco local do IHP: ANA BHO 6 e OpenStreetMap); o Rio da Prata é o leito que o
--- IHP já tem mapeado no sistema (Leito_Rio_Da_Prata), no lugar do traçado do OpenStreetMap. Os trechos de cada rio são
+-- Fonte: hidrografia_bonito.regiao_rios_combinados (banco local do IHP: ANA BHO 6 e OpenStreetMap). O Rio da Prata é outro: é copiado,
+-- na hora, da camada "Leito do Rio da Prata" que já está no sistema (o leito mapeado pelo IHP, ~91 km; o do OpenStreetMap tem 81 e
+-- para antes); só se ela não existir, usa a cópia do mesmo leito gravada aqui (banco local, Leito_Rio_Da_Prata). Os trechos de cada rio são
 -- unidos e recortados no Município de Bonito somado à Bacia do Rio da Prata, com 300 m de folga: o Miranda corre em cima da
 -- divisa, e um corte exato na linha come pedaços dele ao acaso. Simplificados a 0,0001° (~11 m) e gravados com 5 casas decimais
 -- (~1 m), em TWKB (hex).
@@ -18,6 +19,9 @@
 --   2. cria uma camada por rio (seção "Rios", mesma posição na pilha, cor, espessura e "abre ligada" da rios-bonito), com o seu
 --      traçado; cada uma é marcada schema_config.source = 'rios-principais', que é como a TV (/tela) as encontra;
 --   3. apaga a camada rios-bonito e os traçados dela.
+--
+-- Serve tanto sobre a 0020 quanto sobre a primeira versão desta 0025 (a camada única "Rios principais" com uma chave por rio).
+-- A camada "Leito do Rio da Prata" não é tocada.
 --
 -- Para com uma mensagem e não grava nada se: a região não for única, algum dos nomes novos (rio-…) já existir, ou não gravar
 -- exatamente 11 rios. Tudo roda numa transação.
@@ -36,6 +40,8 @@ DECLARE
   v_conflitos TEXT;
   v_id        INT;
   v_rios      INT := 0;
+  v_leito     GEOMETRY;
+  v_geom      GEOMETRY;
   r           RECORD;
 BEGIN
   -- a região de Bonito: a que diz "Bonito" como município (metadata.identity.municipio), como na 0020
@@ -75,6 +81,18 @@ BEGIN
       jsonb_build_object('key', 'km',   'label', 'Km em Bonito e na Bacia do Rio da Prata')
     )
   );
+
+  -- o Rio da Prata: o leito que já está no sistema, simplificado como os outros (~11 m)
+  SELECT ST_Multi(ST_CollectionExtract(ST_SimplifyPreserveTopology(ST_LineMerge(ST_Union(ST_Force2D(ST_Transform(
+           CASE WHEN ST_SRID(d.geom) = 0 THEN ST_SetSRID(d.geom, 4326) ELSE d.geom END, 4674)))), 0.0001), 2))
+  INTO v_leito
+  FROM monitoramento.layer_catalog c
+  JOIN monitoramento.layer_data d ON d.layer_id = c.id
+  WHERE c.regiao_id = v_regiao AND lower(trim(c.name)) = 'leito do rio da prata' AND d.geom IS NOT NULL;
+
+  IF v_leito IS NOT NULL AND ST_IsEmpty(v_leito) THEN
+    v_leito := NULL;
+  END IF;
 
   -- de Z para A: a lista mostra no topo a última gravada, então ela lê de A a Z
   FOR r IN
@@ -118,11 +136,14 @@ BEGIN
     )
     RETURNING id INTO v_id;
 
+    v_geom := CASE WHEN r.slug = 'rio-da-prata' AND v_leito IS NOT NULL THEN v_leito
+                   ELSE ST_Multi(ST_CollectionExtract(ST_SetSRID(ST_GeomFromTWKB(decode(r.twkb, 'hex')), 4674), 2)) END;
+
     INSERT INTO monitoramento.layer_data (layer_id, geom, properties, data_registro, tenant_id)
     VALUES (
       v_id,
-      ST_Multi(ST_CollectionExtract(ST_SetSRID(ST_GeomFromTWKB(decode(r.twkb, 'hex')), 4674), 2)),
-      jsonb_build_object('nome', r.nome, 'ordem', r.ordem, 'km', r.km, 'fonte', r.fontes),
+      v_geom,
+      jsonb_build_object('nome', r.nome, 'ordem', r.ordem, 'km', round((ST_Length(v_geom::geography) / 1000)::numeric, 1), 'fonte', r.fontes),
       NULL,
       v_tenant
     );
@@ -138,6 +159,7 @@ BEGIN
     DELETE FROM monitoramento.layer_catalog WHERE id = v_antiga;
   END IF;
 
-  RAISE NOTICE '% rios gravados, cada um uma camada na seção Rios. Camada rios-bonito: %.', v_rios,
+  RAISE NOTICE '% rios gravados, cada um uma camada na seção Rios. Rio da Prata: %. Camada rios-bonito: %.', v_rios,
+    CASE WHEN v_leito IS NULL THEN 'cópia do leito gravada na migração' ELSE 'copiado da camada Leito do Rio da Prata' END,
     CASE WHEN v_antiga IS NULL THEN 'não existia' ELSE 'apagada' END;
 END $$;
