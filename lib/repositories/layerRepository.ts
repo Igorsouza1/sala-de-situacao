@@ -104,7 +104,7 @@ export async function findAllLayersCatalog(tenantId?: string) {
         .select()
         .from(layerCatalogInMonitoramento)
         .where(tenantId ? or(eq(layerCatalogInMonitoramento.tenantId, tenantId), isNull(layerCatalogInMonitoramento.tenantId), eq(layerCatalogInMonitoramento.scope, "global")) : undefined)
-        .orderBy(desc(layerCatalogInMonitoramento.ordering));
+        .orderBy(desc(layerCatalogInMonitoramento.ordering), layerCatalogInMonitoramento.id); // empate pelo id: a ordem não fica ao acaso do banco
 }
 
 export async function insertLayerData(layerId: number, geojson: any, properties: any, tenantId: string | null) {

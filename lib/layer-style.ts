@@ -26,7 +26,7 @@ export interface LayerStyle {
   iconName?: string
 }
 
-export const LAYER_CATEGORIES = ['Operacional', 'Monitoramento', 'Base Territorial', 'Infraestrutura', 'Uploads'] as const
+export const LAYER_CATEGORIES = ['Operacional', 'Monitoramento', 'Rios', 'Base Territorial', 'Infraestrutura', 'Uploads'] as const
 export type LayerCategory = (typeof LAYER_CATEGORIES)[number]
 
 /** Tudo o que a pessoa pode editar numa camada. O `slug` nunca: o código decide comportamento por ele. */

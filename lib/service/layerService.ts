@@ -200,7 +200,7 @@ export async function getAllLayers(tenantId?: string | null, startDate?: Date, e
         .select()
         .from(layerCatalogInMonitoramento)
         .where(catalogWhere)
-        .orderBy(desc(layerCatalogInMonitoramento.ordering));
+        .orderBy(desc(layerCatalogInMonitoramento.ordering), layerCatalogInMonitoramento.id); // empate pelo id: a ordem não fica ao acaso do banco
 
     if (!catalogEntries.length) return [];
 

@@ -145,7 +145,7 @@ export async function getBaseLayersByRegionInDb(regionId: number) {
       ) as geojson
     FROM monitoramento.layer_catalog c
     WHERE c.regiao_id = ${regionId}
-      AND c.visual_config->>'category' = 'Base Territorial'
+      AND c.visual_config->>'category' IN ('Base Territorial', 'Rios')
     ORDER BY c.ordering DESC, c.id DESC
   `);
 

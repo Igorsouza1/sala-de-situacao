@@ -71,7 +71,7 @@ interface LayerManagerProps {
 // o ícone da camada é o do mapa (Tabler, 11); sem ícone, o das camadas
 const getLayerIcon = (iconName?: string): React.ElementType => (iconName ? resolveLayerIcon(iconName) : Layers)
 
-const CATEGORY_ORDER = ['Operacional', 'Monitoramento', 'Base Territorial', 'Infraestrutura']
+const CATEGORY_ORDER = ['Operacional', 'Monitoramento', 'Rios', 'Base Territorial', 'Infraestrutura']
 
 // Amostra fiel ao mapa: preenchimento, contorno e transparência da camada. Um fio escuro por fora garante que ela apareça
 // mesmo quando a cor da camada é clara (a linha das estradas é creme, o contorno das nascentes é branco): sem ele, a legenda

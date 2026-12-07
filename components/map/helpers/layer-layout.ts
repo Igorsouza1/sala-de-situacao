@@ -42,7 +42,8 @@ export interface CatalogLayer {
   imported?: boolean
 }
 
-export const CATEGORY_ORDER = ['Operacional', 'Monitoramento', 'Base Territorial', 'Infraestrutura', 'Uploads']
+// Rios vem antes da Base Territorial: as linhas dos rios ficam por cima das áreas (propriedades, bacia), onde se enxergam.
+export const CATEGORY_ORDER = ['Operacional', 'Monitoramento', 'Rios', 'Base Territorial', 'Infraestrutura', 'Uploads']
 export const FALLBACK_CATEGORY = 'Outros'
 export const MIN_OPACITY = 0.05
 export const MAX_NAME = 60
@@ -65,25 +66,29 @@ function keptOpacity(v: unknown): number | undefined {
 const layerItem = (l: LayoutLayer): LayoutItem => ({ kind: 'layer', ...l })
 const bare = (slug: string): LayoutLayer => ({ slug })
 
-/** Uma pasta por categoria, na ordem de CATEGORY_ORDER (as outras depois, por nome). Dentro de cada uma vale o empilhamento do catálogo. */
-export function defaultLayout(layers: CatalogLayer[]): MapLayout {
+const rankOf = (c: string) => (CATEGORY_ORDER.includes(c) ? CATEGORY_ORDER.indexOf(c) : CATEGORY_ORDER.length)
+const byCategory = (a: string, b: string) => rankOf(a) - rankOf(b) || a.localeCompare(b)
+
+function groupByCategory(layers: CatalogLayer[]): Map<string, CatalogLayer[]> {
   const groups = new Map<string, CatalogLayer[]>()
   for (const l of layers) {
     const cat = l.category || FALLBACK_CATEGORY
     ;(groups.get(cat) ?? groups.set(cat, []).get(cat)!).push(l)
   }
-  const rank = (c: string) => (CATEGORY_ORDER.includes(c) ? CATEGORY_ORDER.indexOf(c) : CATEGORY_ORDER.length)
-  const names = [...groups.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
-  return {
-    v: 1,
-    items: names.map((name): LayoutFolder => {
-      // o catálogo vai de baixo para cima; a lista, de cima para baixo. O que fica no fundo desce até o fim da pasta.
-      const list = groups.get(name)!
-      const top = list.filter((l) => !l.under).reverse()
-      const under = list.filter((l) => l.under).reverse()
-      return { kind: 'folder', id: categoryId(name), name, open: true, layers: [...top, ...under].map((l) => bare(l.slug)) }
-    }),
-  }
+  return groups
+}
+
+// A pasta de uma categoria. O catálogo vai de baixo para cima; a lista, de cima para baixo. O que fica no fundo desce até o fim da pasta.
+function categoryFolder(name: string, list: CatalogLayer[]): LayoutFolder {
+  const top = list.filter((l) => !l.under).reverse()
+  const under = list.filter((l) => l.under).reverse()
+  return { kind: 'folder', id: categoryId(name), name, open: true, layers: [...top, ...under].map((l) => bare(l.slug)) }
+}
+
+/** Uma pasta por categoria, na ordem de CATEGORY_ORDER (as outras depois, por nome). Dentro de cada uma vale o empilhamento do catálogo. */
+export function defaultLayout(layers: CatalogLayer[]): MapLayout {
+  const groups = groupByCategory(layers)
+  return { v: 1, items: [...groups.keys()].sort(byCategory).map((name) => categoryFolder(name, groups.get(name)!)) }
 }
 
 /** As camadas de cima para baixo, como a lista é lida. */
@@ -96,7 +101,9 @@ export const stackFromLayout = (layout: MapLayout): string[] => flattenLayout(la
 
 /**
  * Junta o que a pessoa organizou ao catálogo de agora: esquece o que saiu, ignora repetidas, e acomoda o que é novo.
- * Camada nova do catálogo vai para o fim da pasta da sua categoria, se a pessoa ainda a tem; senão cai solta no topo.
+ * Camada nova do catálogo vai para o fim da pasta da sua categoria, se a pessoa ainda a tem; senão cai solta no topo. Uma categoria
+ * que a pessoa nunca viu (todas as camadas dela são novas, como os Rios) chega como pasta, no lugar que teria no padrão: onze rios
+ * soltos no topo da lista seriam uma bagunça para ela arrumar.
  * Importada por arrastar cai solta: o vetor no topo (é o que ela acabou de fazer), o raster no fim (não cobre os alertas).
  */
 export function reconcileLayout(saved: MapLayout | undefined, layers: CatalogLayer[]): MapLayout {
@@ -125,8 +132,20 @@ export function reconcileLayout(saved: MapLayout | undefined, layers: CatalogLay
   let next = items
   const top: LayoutItem[] = []
   const bottom: LayoutItem[] = []
+  const catOf = (l: CatalogLayer) => l.category || FALLBACK_CATEGORY
+  // as categorias que a pessoa já conhece: as de alguma camada que ela já tinha (solta, numa pasta dela, ou na da categoria)
+  const knownCategories = new Set(layers.filter((l) => seen.has(l.slug)).map(catOf))
+  const fresh = groupByCategory(added.filter((l) => !l.imported && !knownCategories.has(catOf(l)) && !next.some((i) => isFolder(i) && i.id === categoryId(catOf(l)))))
+  for (const name of [...fresh.keys()].sort(byCategory)) {
+    // entra antes da primeira pasta de categoria que vem depois dela no padrão; se nenhuma vem depois, no fim (acima do que fica no fundo)
+    const at = next.findIndex((i) => isFolder(i) && i.id.startsWith('cat:') && byCategory(i.id.slice(4), name) > 0)
+    const folder = categoryFolder(name, fresh.get(name)!)
+    next = at < 0 ? [...next, folder] : [...next.slice(0, at), folder, ...next.slice(at)]
+  }
+  const placed = new Set([...fresh.values()].flat().map((l) => l.slug))
   for (const l of added) {
-    const folder = !l.imported ? next.find((i): i is LayoutFolder => isFolder(i) && i.id === categoryId(l.category || FALLBACK_CATEGORY)) : undefined
+    if (placed.has(l.slug)) continue
+    const folder = !l.imported ? next.find((i): i is LayoutFolder => isFolder(i) && i.id === categoryId(catOf(l))) : undefined
     if (folder) {
       next = next.map((i) => (i === folder ? { ...folder, layers: [...folder.layers, bare(l.slug)] } : i))
     } else if (l.imported && l.under) {
