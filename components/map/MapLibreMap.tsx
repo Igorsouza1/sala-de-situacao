@@ -51,11 +51,13 @@ import {
   AREA_SENSITIVE_SLUGS,
   DATE_SENSITIVE_SLUGS,
   filterNoteFor,
+  geometryKind,
   initialVisibleSlugs,
   isDefaultOnSlug,
   isLayerOn,
   restoreVisibleSlugs,
   type FilterNote,
+  type GeometryKind,
 } from './helpers/layers'
 import { Modal } from './Modal'
 import { EditAcaoModal } from './EditAcaoModal'
@@ -1774,6 +1776,13 @@ export default function MapLibreMap({
     if (faunaFetched) c.fauna = faunaData.length
     return c
   }, [layerData, faunaFetched, faunaData.length])
+  // o que cada camada põe no mapa (áreas, trechos ou pontos), pela geometria dos dados: o "No mapa agora" diz em palavras (13.1)
+  const layerKinds = useMemo(() => {
+    const k: Record<string, GeometryKind> = {}
+    Object.entries(layerData).forEach(([slug, fc]) => { const kind = geometryKind(fc.features as any[]); if (kind) k[slug] = kind })
+    k.fauna = 'point'
+    return k
+  }, [layerData])
 
   const filterNotes = useMemo(() => {
     const n: Record<string, FilterNote> = {}
@@ -2229,6 +2238,7 @@ export default function MapLibreMap({
           icon={LucideIcons.Layers}
           label="Camadas"
           movable
+          large
           resetWindow={windowReset}
           motion="rise"
           alert={basemap !== shownBasemap || !!draft}
@@ -2298,6 +2308,7 @@ export default function MapLibreMap({
             onHideAll={() => handleToggleAll(false)}
             onGroupToggle={handleGroupToggle}
             counts={layerCounts}
+            kinds={layerKinds}
             filterNotes={filterNotes}
             status={layerStatus}
             onRetry={handleRetryLayer}

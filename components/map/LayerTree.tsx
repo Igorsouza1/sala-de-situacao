@@ -645,13 +645,8 @@ export function LayerTree({ options, layout, activeLayers, onLayerToggle, onGrou
         </PopoverContent>
       </Popover>
 
+      {/* "Desligar todas" mora no cartão "No mapa agora", junto do que ele desliga */}
       <p className="sr-only" role="status" aria-live="polite">{said}</p>
-
-      {activeLayers.length > 0 && (
-        <Button variant="outline" size="sm" className="w-full text-xs" onClick={onHideAll}>
-          Ocultar todas
-        </Button>
-      )}
     </div>
   )
 }

@@ -53,6 +53,28 @@ export function filterNoteFor(slug: string, dateOn: boolean, areaOn: boolean): F
 export const filterLine = (note: FilterNote, count: number | undefined) =>
   count === 0 ? `Nenhum resultado para o ${note} escolhido.` : `Filtrada pelo ${note}.`
 
+// O que a camada põe no mapa, em palavras (6.2 regra 14: número nunca vem sozinho): "128 áreas no mapa". O tipo vem da GEOMETRIA dos dados
+// (o estilo da legenda não serve: há linhas desenhadas com legenda de ponto). Zero com um filtro mexendo diz que o filtro escondeu tudo;
+// zero sem filtro, ou sem tipo conhecido (raster, mapa de calor), fica sem frase.
+export type GeometryKind = 'polygon' | 'line' | 'point'
+const NOUNS: Record<GeometryKind, [string, string]> = {
+  polygon: ['área', 'áreas'],
+  line: ['trecho', 'trechos'],
+  point: ['ponto', 'pontos'],
+}
+export function geometryKind(features: { geometry?: { type?: string } | null }[]): GeometryKind | undefined {
+  const type = features.find((f) => f.geometry?.type)?.geometry?.type ?? ''
+  if (type.endsWith('Polygon')) return 'polygon'
+  if (type.endsWith('LineString')) return 'line'
+  if (type.endsWith('Point')) return 'point'
+  return undefined
+}
+export function onMapLine(count: number | undefined, kind: GeometryKind | undefined, note?: FilterNote | null): string | null {
+  if (count === 0 && note) return filterLine(note, 0)
+  if (!count || !kind) return null
+  return `${count.toLocaleString('pt-BR')} ${count === 1 ? NOUNS[kind][0] : NOUNS[kind][1]} no mapa`
+}
+
 // "Vale para: A, B e C." e, se nenhuma delas está ligada, o que fazer. Quando o filtro vale para uma só camada, de mesmo nome
 // que o título (Propriedades), dizer "Vale para: Propriedades" seria ruído: só avisa se ela está desligada.
 export function affectsLine(names: string[], anyOn: boolean, title?: string): string | null {
