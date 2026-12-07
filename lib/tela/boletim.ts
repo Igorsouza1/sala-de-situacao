@@ -6,6 +6,7 @@ import { ptBR } from "date-fns/locale"
 import type { Geometry } from "geojson"
 import { aguaDaColeta, quando } from "@/components/situacao/estado"
 import type { LeituraNuvens } from "./nuvens"
+import { cenaDasMargens, type MargensTela } from "./margens"
 import { caixaDoPonto, pontosDosRios, type FormosoTela, type LinhaDeRio, type TelemetriaRio } from "./rios"
 
 export type Tom = "ok" | "atencao" | "crit" | "neutro"
@@ -194,6 +195,8 @@ export interface DadosTela {
   nuvens: NuvensTela | null
   /** as ações em aberto para o secretário; vazia sem a tabela (migration 0023) ou sem ação */
   acoes?: AcaoTela[]
+  /** as margens de rio sem mata acima dos passeios (lib/tela/margens.ts); só Bonito tem o cálculo, os outros vêm sem */
+  margens?: MargensTela | null
   geradoEm: string
 }
 
@@ -215,7 +218,7 @@ export interface Manchete {
   frase: string
 }
 
-export type CenaId = "abertura" | "tempo" | "focos" | "desmatamento" | "rios" | "acoes"
+export type CenaId = "abertura" | "tempo" | "focos" | "desmatamento" | "rios" | "margens" | "acoes"
 
 export interface Linha {
   tom: Tom
@@ -1148,6 +1151,10 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
     })
   }
 
+  // onde a terra chega ao rio (a fase 2 do turvamento): depois dos rios de agora, as margens que pedem mata, fazenda por fazenda
+  const margens = cenaDasMargens(d.margens, regiao)
+  if (margens) cenas.push(margens)
+
   cenas.push(...cenasDasAcoes(d.acoes))
 
   // ordem fixa, a mesma em toda volta (pedido: "a ordem é agora, chuva, desmatamento e focos de calor"); os rios por último.
@@ -1158,7 +1165,7 @@ export function montarBoletim(d: DadosTela, hoje: Date = new Date()): Boletim {
 }
 
 /** a ordem das cenas depois da abertura ("agora") */
-export const ORDEM_DAS_CENAS = ["tempo", "desmatamento", "focos", "rios", "acoes"] as const
+export const ORDEM_DAS_CENAS = ["tempo", "desmatamento", "focos", "rios", "margens", "acoes"] as const
 
 /** até quando o dado da tela vale: passado isso, a tela diz que está desatualizada em vez de mostrar o velho como se fosse de agora */
 export const MINUTOS_VALIDADE = 60

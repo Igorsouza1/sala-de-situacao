@@ -362,3 +362,7 @@
   --color-secondary: color-mix(in oklab, #ffffff 85%, #0a5f80);
   --color-secondary-foreground: #0a4a63;
 }
+
+/* Texto que troca (a frase de um cartão): a frase nova entra com um fade curto, em vez de aparecer de uma vez (8.1, regra 9) */
+@keyframes text-in { from { opacity: 0; } }
+.animate-text-in { animation: text-in 300ms ease-out both; }

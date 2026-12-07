@@ -7,14 +7,16 @@ export interface AreaFilter {
 }
 
 // Quantos filtros estão ligados: o dock mostra o número para quem fechou o painel (DESIGN.md 2.1).
-export const activeFilterCount = (start: Date | null, end: Date | null, area: AreaFilter) =>
-  (start || end ? 1 : 0) + (area.minArea !== undefined || area.maxArea !== undefined ? 1 : 0)
+// `recorte`: o nome da área do filtro "Onde" (lib/recorte.ts), quando há uma escolhida.
+export const activeFilterCount = (start: Date | null, end: Date | null, area: AreaFilter, recorte?: string | null) =>
+  (start || end ? 1 : 0) + (area.minArea !== undefined || area.maxArea !== undefined ? 1 : 0) + (recorte ? 1 : 0)
 
 const day = (d: Date) => format(d, 'dd/MM/yyyy')
 
 // A frase que diz o que está valendo, em português corrente.
-export function filterSummary(start: Date | null, end: Date | null, area: AreaFilter) {
+export function filterSummary(start: Date | null, end: Date | null, area: AreaFilter, recorte?: string | null) {
   const parts: string[] = []
+  if (recorte) parts.push(`só em ${recorte}`)
   if (start && end) parts.push(`de ${day(start)} a ${day(end)}`)
   else if (start) parts.push(`a partir de ${day(start)}`)
   else if (end) parts.push(`até ${day(end)}`)

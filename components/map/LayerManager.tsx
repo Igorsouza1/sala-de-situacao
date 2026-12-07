@@ -11,7 +11,7 @@ import { filterLine, type FilterNote } from "./helpers/layers"
 import type { MapLayout } from "./helpers/layer-layout"
 
 // Lista de camadas (DESIGN.md 13.1): um cartão por categoria, sem acordeão (são poucas linhas).
-// Cada linha: amostra (é a legenda, igual ao que o mapa desenha) · nome · quantas feições há no mapa · interruptor.
+// Cada linha: amostra (é a legenda, igual ao que o mapa desenha) · nome · interruptor. Quantas feições cada uma põe no mapa fica no cartão "No mapa agora", em palavras.
 // A linha inteira liga e desliga.
 
 export interface LayerManagerOption {
@@ -147,7 +147,6 @@ interface RowProps {
 // A saída do erro é um botão e fica fora do <label>, senão o clique nela ligaria ou desligaria a camada.
 export function LayerRow({ option, checked, onChange, count, status, note, onRetry, expander, sub, flashed, draggable, rowKey, onRowPointerDown, onOpenStyle, dragOffset }: RowProps) {
   const id = useId()
-  const showCount = !sub && checked && status !== 'loading' && status !== 'error' && count !== undefined
   const showNote = checked && !!note && status !== 'error'
   // a frase fica guardada: ao sumir, a altura encolhe com o texto ainda lá, em vez de o texto sumir e a linha pular
   const lastNote = useRef('')
@@ -201,7 +200,6 @@ export function LayerRow({ option, checked, onChange, count, status, note, onRet
               <span className="sr-only">Carregando</span>
             </span>
           )}
-          {showCount && <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">{count}</span>}
         </label>
         <Switch id={id} checked={checked} onCheckedChange={onChange} aria-label={option.label} />
       </div>

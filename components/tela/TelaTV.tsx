@@ -30,7 +30,8 @@ import { comandoDaTecla } from "@/lib/tela/controle"
 import { ESPACO_NUVENS_MIN, fraseDoSatelite, tendencia, type ClasseChuva } from "@/lib/tela/nuvens"
 import { chuva24hNaEstacao, pontosDosRios, type PontoDeRio } from "@/lib/tela/rios"
 import { previsaoDoTurvamento } from "@/lib/tela/turvamento"
-import { MapaTela, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type Marca, type NuvensMapa } from "./mapa-tela"
+import { MapaTela, OPACIDADE_MARGEM, OPACIDADE_UNIDADES, type AssuntoImovel, type ImovelMapa, type MargemMapa, type Marca, type NuvensMapa } from "./mapa-tela"
+import { nomeCurtoDaMargem, oQueAFazendaMostra, pontoDaMargem } from "@/lib/tela/margens"
 import { GraficoNoMapa, LARGURA_GRAFICO, graficoDoRio } from "./grafico-do-rio"
 import { CorpoDaCena, ETAPA_MS, ICONE_CENA, type FaseChuva, type SateliteDaCena } from "./cenas"
 import { MISTURA_LEVE, corDoClima } from "./cor-clima"
@@ -192,7 +193,7 @@ function useMedida(): Medida {
  * - O mapa fica em `window.__mapaTela`, para olhar pelo console.
  * A TV de verdade abre sem `?teste`; nela o controle remoto do Fire TV e o teclado também passam, voltam e pausam.
  */
-const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios", "acoes"]
+const CENAS: CenaId[] = ["abertura", "tempo", "focos", "desmatamento", "rios", "margens", "acoes"]
 const GUARDADO_TESTE = "tela-teste"
 
 interface PedidoTeste {
@@ -441,7 +442,9 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     [dados, minuto],
   )
   // os imóveis com foco e com alerta: no mapa só na cena do assunto deles, com o número que têm na lista do painel
-  const imoveisDe: AssuntoImovel | null = atual?.id === "focos" || atual?.id === "desmatamento" ? atual.id : naCenaDasAcoes ? "acoes" : null
+  const naCenaDasMargens = atual?.id === "margens"
+  const imoveisDe: AssuntoImovel | null =
+    atual?.id === "focos" || atual?.id === "desmatamento" ? atual.id : naCenaDasAcoes ? "acoes" : naCenaDasMargens ? "margens" : null
   const imoveisMapa = useMemo<ImovelMapa[]>(() => {
     if (!dados) return []
     const comFoco = new Set(focosPorImovel(dados.focos, dados.imoveis ?? [], hoje).imoveis.map((g) => g.imovel.cod))
@@ -454,9 +457,19 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     for (const [cod, f] of comAcao) {
       if (!lista.some((i) => i.id === cod)) lista.push({ id: cod, geometria: f.geometria, focos: false, desmatamento: false, acoes: true })
     }
+    // as fazendas das margens sem mata: o contorno que o cálculo trouxe; a que já está na lista só ganha a marca
+    for (const f of dados.margens?.fazendas ?? []) {
+      const ja = lista.find((i) => i.id === f.cod)
+      if (ja) ja.margens = true
+      else lista.push({ id: f.cod, geometria: f.contorno, focos: false, desmatamento: false, margens: true })
+    }
     return lista
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dados, minuto])
+  const margensMapa = useMemo<MargemMapa[]>(
+    () => (dados?.margens?.fazendas ?? []).map((f) => ({ cod: f.cod, geometria: f.areas, agua: f.agua })),
+    [dados],
+  )
   const ordemDosImoveis = (assunto: AssuntoImovel) =>
     (cenas.find((c) => c.id === assunto)?.passos ?? []).flatMap((p) => (p.imovel ? [p.imovel] : []))
   const voltas = { focos: ordemDosImoveis("focos"), desmatamento: ordemDosImoveis("desmatamento") }
@@ -495,7 +508,8 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
   const marcas = dados
     ? marcasDoMapa(dados, hoje, escala, modoClima, voltas, imoveisDe, passoAtual?.imovel ?? null, {
         pontos: ordemDosRios.flatMap((id) => pontosRio.filter((p) => p.id === id)), naCena: naCenaDosRios, daVez: pontoDaVez?.id ?? null,
-      }, { todas: acoesDaVolta, naCena: naCenaDasAcoes, daVez: acaoDaVez?.id ?? null })
+      }, { todas: acoesDaVolta, naCena: naCenaDasAcoes, daVez: acaoDaVez?.id ?? null },
+      { ordem: ordemDosImoveis("margens"), naCena: naCenaDasMargens, daVez: naCenaDasMargens ? passoAtual?.imovel ?? null : null })
     : []
   // a régua da cor dos círculos e das nuvens fica aqui, uma vez só (pedido: "tem uma legenda 'menos chuva' 'mais chuva' que se
   // repete pros 3, pra que cada um ter uma"): o painel da chuva fica só com as respostas
@@ -505,9 +519,11 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
     ? itensDaLegenda(
         dados.regiao.unidades.length > 0, (dados.linhasDosRios ?? []).length > 0,
         atual?.id === "focos" && focosMapa.length > 0, atual?.id === "desmatamento" && alertasMapa.length > 0,
-        !circulos || naCenaDasAcoes || naCenaDosRios ? null : modoClima,
+        !circulos || naCenaDasAcoes || naCenaDosRios || naCenaDasMargens ? null : modoClima,
         imoveisDe && imoveisMapa.some((i) => i[imoveisDe]) ? imoveisDe : null,
         naChuva && fase === "nuvens" && sat ? sat.classes : [],
+        naCenaDasMargens,
+        naCenaDasMargens && (dados.margens?.fazendas ?? []).some((f) => f.cod === passoAtual?.imovel && f.travessias.length > 0),
       )
     : []
 
@@ -535,6 +551,8 @@ export function TelaTV({ regiaoId }: { regiaoId: number }) {
           escala={escala}
           focosVisiveis={atual?.id === "focos"}
           alertasVisiveis={atual?.id === "desmatamento"}
+          margens={margensMapa}
+          margensVisiveis={naCenaDasMargens}
         />
       )}
 
@@ -979,6 +997,21 @@ function CirculoClima({ estacao: e, modo, escala, visivel = true }: { estacao: E
  * o número do imóvel no mapa, o mesmo da lista do painel, na mesma cor quando é a vez dele: liga a linha ao lugar sem ler nome.
  * Fica no mapa o tempo todo e só aparece na cena do assunto dele: entra crescendo e sai encolhendo (8.1), nada brota nem some de vez.
  */
+/** onde a estrada de terra cruza o rio: um ponto grafite pequeno com anel branco, só na vez da fazenda (a amostra da legenda é igual) */
+function PontoDaTravessia({ visivel, escala }: { visivel: boolean; escala: number }) {
+  const reduzir = useReducedMotion()
+  return (
+    <motion.div
+      style={{ zoom: escala }}
+      initial={false}
+      animate={visivel ? { opacity: 1, scale: 1 } : { opacity: 0, scale: reduzir ? 1 : 0.4 }}
+      transition={{ duration: 0.5, ease: [0.2, 0.8, 0.2, 1] }}
+    >
+      <span className="block h-3.5 w-3.5 rounded-full bg-foreground shadow-control ring-2 ring-card" />
+    </motion.div>
+  )
+}
+
 function NumeroDoImovel({ numero, visivel, escala }: { numero: number; visivel: boolean; escala: number }) {
   const reduzir = useReducedMotion()
   return (
@@ -1031,8 +1064,32 @@ function marcasDoMapa(
   rios: { pontos: PontoDeRio[]; naCena: boolean; daVez: string | null },
   /** as ações em aberto; na cena delas os pontos aparecem, cada um na cor da prioridade, o da vez maior */
   acoes: { todas: AcaoTela[]; naCena: boolean; daVez: number | null },
+  /** as fazendas da cena das margens, na ordem da lista: o número na visão; o nome e as travessias da estrada de terra na vez dela */
+  margens: { ordem: string[]; naCena: boolean; daVez: string | null },
 ): Marca[] {
   const marcas: Marca[] = []
+  margens.ordem.forEach((cod, i) => {
+    const f = dados.margens?.fazendas.find((x) => x.cod === cod)
+    if (!f) return
+    const daVez = margens.naCena && margens.daVez === cod
+    marcas.push({
+      id: `margem-${cod}`,
+      ponto: f.centro ?? pontoDaMargem(f),
+      ancora: "center",
+      conteudo: <NumeroDoImovel numero={i + 1} visivel={margens.naCena && !margens.daVez} escala={escala} />,
+    })
+    marcas.push({
+      id: `margem-nome-${cod}`,
+      // o nome vai em cima de tudo o que a vez mostra (as margens e as travessias): não cobre nenhum deles
+      ponto: ((c) => [(c[0] + c[2]) / 2, c[3]] as [number, number])(oQueAFazendaMostra(f)),
+      ancora: "bottom",
+      deslocar: [0, -18],
+      conteudo: <NomeDoImovel numero={i + 1} nome={nomeCurtoDaMargem(f, 40)} visivel={daVez} escala={escala} />,
+    })
+    f.travessias.forEach((ponto, k) => {
+      marcas.push({ id: `margem-travessia-${cod}-${k}`, ponto, ancora: "center", conteudo: <PontoDaTravessia visivel={daVez} escala={escala} /> })
+    })
+  })
   for (const a of acoes.todas) {
     marcas.push({
       id: `acao-${a.id}`,
@@ -1100,7 +1157,7 @@ function marcasDoMapa(
       ponto: e.ponto,
       // o círculo é a estação: o meio dele fica em cima do lugar dela
       ancora: "center",
-      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={!acoes.naCena && !rios.naCena} />,
+      conteudo: <CirculoClima estacao={e} modo={modo} escala={escala} visivel={!acoes.naCena && !rios.naCena && !margens.naCena} />,
     })
   }
   // a estação da ANA no Miranda também tem pluviômetro: na cena da chuva ela entra com as do tempo (pedido), só com a chuva
@@ -1149,7 +1206,7 @@ function marcasDoMapa(
  * últimos 30 dias
  */
 type ItemLegenda =
-  | "limite" | "unidades" | "rios" | "foco" | "imovel-focos" | "alerta" | "imovel-desmatamento" | "clima" | "chuva" | "nuvens" | "tempestade"
+  | "limite" | "unidades" | "rios" | "foco" | "imovel-focos" | "alerta" | "imovel-desmatamento" | "margem" | "travessia" | "clima" | "chuva" | "nuvens" | "tempestade"
 
 const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   limite: "Limite do município",
@@ -1159,6 +1216,8 @@ const TEXTO_LEGENDA: Record<ItemLegenda, string> = {
   "imovel-focos": "Imóvel rural com foco",
   alerta: "Desmatamento, últimos 30 dias",
   "imovel-desmatamento": "Imóvel rural com desmatamento",
+  margem: "Margem de rio sem mata",
+  travessia: "Estrada de terra cruzando o rio",
   clima: "Temperatura: mais quente, mais vermelho",
   chuva: "Chuva em 24 horas: mais azul, mais chuva",
   nuvens: "Nuvem de chuva: mais azul, mais chuva",
@@ -1176,6 +1235,9 @@ function itensDaLegenda(
   imoveis: AssuntoImovel | null,
   /** as classes de chuva nas nuvens que passam: só o que está desenhado (sem nuvem de chuva, nada; a tempestade é vermelha, à parte) */
   nuvens: ClasseChuva[],
+  /** as margens de rio sem mata (a cena delas) e, na vez de uma fazenda com elas, as travessias da estrada de terra */
+  margens: boolean,
+  travessias: boolean,
 ): ItemLegenda[] {
   const itens: ItemLegenda[] = ["limite"]
   if (unidades) itens.push("unidades")
@@ -1184,6 +1246,8 @@ function itensDaLegenda(
   if (imoveis === "focos") itens.push("imovel-focos")
   if (alertas) itens.push("alerta")
   if (imoveis === "desmatamento") itens.push("imovel-desmatamento")
+  if (margens) itens.push("margem")
+  if (travessias) itens.push("travessia")
   if (clima) itens.push(clima === "chuva" ? "chuva" : "clima")
   if (nuvens.some((c) => c !== "tempestade")) itens.push("nuvens")
   if (nuvens.includes("tempestade")) itens.push("tempestade")
@@ -1215,6 +1279,12 @@ function Amostra({ item }: { item: ItemLegenda }) {
       return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/30" style={{ background: "color-mix(in srgb, var(--color-crit) 22%, transparent)" }} />
     case "imovel-desmatamento":
       return <span className="h-3 w-3 rounded-[2px] border border-card ring-1 ring-foreground/30" style={{ background: "color-mix(in srgb, var(--color-warn) 22%, transparent)" }} />
+    // o ocre do mapa, no mesmo tanto
+    case "margem":
+      return <span className="h-3 w-3 rounded-[2px]" style={{ background: `color-mix(in srgb, var(--color-warn) ${OPACIDADE_MARGEM * 100}%, transparent)` }} />
+    // o ponto grafite com anel branco do mapa; na legenda branca, um halo grafite leve deixa o anel ser visto
+    case "travessia":
+      return <span className="h-2.5 w-2.5 rounded-full bg-foreground ring-2 ring-card" style={{ boxShadow: "0 0 0 3px color-mix(in srgb, var(--color-foreground) 20%, transparent)" }} />
     case "alerta":
       return <span className="h-3 w-3 rounded-[2px] border border-foreground" style={{ background: "color-mix(in srgb, var(--color-warn) 65%, transparent)" }} />
     // do leve ao cheio, como os círculos no mapa

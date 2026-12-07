@@ -109,7 +109,7 @@ const HANDLES: Record<ResizeDir, { box: string; cursor: string }> = {
   se: { box: 'bottom-0 right-0 size-3.5', cursor: 'nwse-resize' },
 }
 
-export function DockPanelButton({ id, icon, label, side, wide, movable, resetWindow, accentTitle, titleIcon: TitleIcon, accent, motion, badge, alert, action, children }: { id: string; /** o painel abre no canto esquerdo, e não centrado no botão: para o que mostra algo que precisa do mapa ao lado (Explorar, 13.5) */ side?: boolean; /** painel mais largo (40rem) para conteúdo com gráficos: a Situação */ wide?: boolean; /** a janela se move pelo cabeçalho e se redimensiona pelas bordas (a partir de sm); lugar e tamanho ficam no aparelho e a janela reabre onde estava (13.1) */ movable?: boolean; /** muda a cada "Voltar ao padrão do mapa": a janela volta ao lugar e ao tamanho de origem */ resetWindow?: number; icon: LucideIcon; label: string; /** título do painel no modo especial (ex.: "Editar camadas"): o título troca em crossfade, não de uma vez */ accentTitle?: string; titleIcon?: LucideIcon; /** o painel está num modo especial (ex.: editando): o cabeçalho ganha cor, para o modo ser visto sem ler */ accent?: boolean; motion?: DockMotion; badge?: number; alert?: boolean; action?: ReactNode; children: ReactNode }) {
+export function DockPanelButton({ id, icon, label, side, wide, large, movable, resetWindow, accentTitle, titleIcon: TitleIcon, accent, motion, badge, alert, action, children }: { id: string; /** o painel abre no canto esquerdo, e não centrado no botão: para o que mostra algo que precisa do mapa ao lado (Explorar, 13.5) */ side?: boolean; /** painel mais largo (40rem) para conteúdo com gráficos: a Situação */ wide?: boolean; /** painel grande (até 48rem), centrado no dock e não no botão, para caber inteiro mesmo em tela menor: as Camadas */ large?: boolean; /** a janela se move pelo cabeçalho e se redimensiona pelas bordas (a partir de sm); lugar e tamanho ficam no aparelho e a janela reabre onde estava (13.1) */ movable?: boolean; /** muda a cada "Voltar ao padrão do mapa": a janela volta ao lugar e ao tamanho de origem */ resetWindow?: number; icon: LucideIcon; label: string; /** título do painel no modo especial (ex.: "Editar camadas"): o título troca em crossfade, não de uma vez */ accentTitle?: string; titleIcon?: LucideIcon; /** o painel está num modo especial (ex.: editando): o cabeçalho ganha cor, para o modo ser visto sem ler */ accent?: boolean; motion?: DockMotion; badge?: number; alert?: boolean; action?: ReactNode; children: ReactNode }) {
   const { open, setOpen } = useContext(DockContext)
   const isOpen = open === id
   const trigger = useRef<HTMLButtonElement>(null)
@@ -209,6 +209,23 @@ export function DockPanelButton({ id, icon, label, side, wide, movable, resetWin
     return () => window.removeEventListener('resize', measure)
   }, [side])
 
+  // O painel grande fica centrado no dock (assim cabe na tela), mas continua nascendo DO BOTÃO (8.4): a origem da escala é o centro do botão
+  const [origin, setOrigin] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    if (!large || side) return
+    const measure = () => {
+      const btn = trigger.current
+      const parent = panel.current?.offsetParent as HTMLElement | null
+      if (!btn || !parent || window.innerWidth < 640) { setOrigin(null); return }
+      const b = btn.getBoundingClientRect()
+      const p = parent.getBoundingClientRect()
+      setOrigin(b.left + b.width / 2 - (p.left + p.width / 2))
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [large, side])
+
   // Foco (2.1.2, regra 8): ao abrir, vai para o painel; ao fechar com o foco dentro dele, volta ao botão.
   // Se o foco já saiu (abriu outro painel), não o tiramos de lá.
   useEffect(() => {
@@ -219,7 +236,7 @@ export function DockPanelButton({ id, icon, label, side, wide, movable, resetWin
 
   return (
     // no celular o painel ancora no dock inteiro (largura toda); a partir de sm, no próprio botão
-    <div className={side ? undefined : 'sm:relative'}>
+    <div className={side || large ? undefined : 'sm:relative'}>
       <DockButton
         ref={trigger}
         icon={icon}
@@ -242,14 +259,14 @@ export function DockPanelButton({ id, icon, label, side, wide, movable, resetWin
         // fechado, o painel fica `inert` (sem foco nem clique, 8.4) e invisível; abre de baixo com leve subida e escala (200 ms) e fecha mais rápido (150 ms)
         inert={!isOpen}
         data-open={isOpen}
-        style={shown ? { left: shown.x, top: shown.y, width: shown.w, height: shown.h } : side && travel && !isOpen ? { translate: `${travel.x}px ${travel.y}px`, scale: 0.2 } : undefined}
+        style={shown ? { left: shown.x, top: shown.y, width: shown.w, height: shown.h } : side && travel && !isOpen ? { translate: `${travel.x}px ${travel.y}px`, scale: 0.2 } : large && origin !== null ? { transformOrigin: `calc(50% + ${origin}px) 100%` } : undefined}
         className={cn(
           'z-10 flex flex-col overflow-hidden rounded-lg outline-hidden',
           // movida ou redimensionada pela pessoa: solta na tela, no lugar e com o tamanho que ela deu (inline)
           shown ? 'fixed origin-bottom' : cn(
             'absolute bottom-full mb-3 max-sm:inset-x-3',
             // centrado no botão (o padrão) ou no canto esquerdo, deixando o mapa livre ao lado (lateral); no celular o lateral é mais baixo
-            side ? cn('origin-bottom-left max-h-[55svh] sm:left-3 sm:max-h-[calc(100svh-10rem)]', wide ? 'sm:w-[40rem] sm:max-w-[calc(100vw-1.5rem)]' : 'sm:w-[26rem]') : 'origin-bottom max-h-[75vh] sm:left-1/2 sm:w-[22rem] sm:-translate-x-1/2',
+            side ? cn('origin-bottom-left max-h-[55svh] sm:left-3 sm:max-h-[calc(100svh-10rem)]', wide ? 'sm:w-[40rem] sm:max-w-[calc(100vw-1.5rem)]' : 'sm:w-[26rem]') : cn('origin-bottom max-h-[75vh] sm:left-1/2 sm:-translate-x-1/2', large ? 'sm:w-[min(48rem,calc(100vw-1.5rem))]' : 'sm:w-[22rem]'),
           ),
           'transition-[opacity,translate,scale,visibility]',
           controlSurface,

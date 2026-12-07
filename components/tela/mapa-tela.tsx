@@ -88,6 +88,8 @@ const TROCA_IMOVEIS_MS = 700
  */
 const VEU_IMOVEL = 0.12
 const VEU_IMOVEL_ATIVO = 0.2
+/** as margens sem mata: ocre quase cheio, vistas sobre a mata escura do satélite (a amostra da legenda usa o mesmo) */
+export const OPACIDADE_MARGEM = 0.9
 /** o mapa não aproxima até a rua; o imóvel pequeno pede mais perto que o município */
 const ZOOM_MAX = 13
 
@@ -146,10 +148,19 @@ const alertasFC = (alertas: AreaMapa[]): FeatureCollection => ({
   features: alertas.flatMap((a) => (a.geometria ? [{ type: "Feature" as const, properties: {}, geometry: a.geometria }] : [])),
 })
 
+const margensFC = (margens: MargemMapa[]): FeatureCollection => ({
+  type: "FeatureCollection",
+  features: [
+    ...margens.map((a) => ({ type: "Feature" as const, properties: { cod: a.cod, tipo: "margem" }, geometry: a.geometria })),
+    ...margens.flatMap((a) => (a.agua ? [{ type: "Feature" as const, properties: { cod: a.cod, tipo: "agua" }, geometry: a.agua }] : [])),
+  ],
+})
+const soDoTipo = (tipo: "margem" | "agua"): maplibregl.FilterSpecification => ["==", ["get", "tipo"], tipo]
+
 const imoveisFC = (imoveis: ImovelMapa[]): FeatureCollection => ({
   type: "FeatureCollection",
   features: imoveis.flatMap((i) =>
-    i.geometria ? [{ type: "Feature" as const, properties: { id: i.id, focos: i.focos, desmatamento: i.desmatamento, acoes: i.acoes ?? false }, geometry: i.geometria }] : [],
+    i.geometria ? [{ type: "Feature" as const, properties: { id: i.id, focos: i.focos, desmatamento: i.desmatamento, acoes: i.acoes ?? false, margens: i.margens ?? false }, geometry: i.geometria }] : [],
   ),
 })
 
@@ -314,6 +325,16 @@ export interface MapaTelaProps {
   /** os focos e o desmatamento só aparecem na vez deles (pedido): fora da cena, apagam devagar */
   focosVisiveis?: boolean
   alertasVisiveis?: boolean
+  /** as margens de rio sem mata das fazendas da cena das margens: só aparecem na vez dela */
+  margens?: MargemMapa[]
+  margensVisiveis?: boolean
+}
+
+export interface MargemMapa {
+  cod: string
+  geometria: Geometry
+  /** os rios e córregos em volta: os pequenos não estão no fundo do mapa, e sem eles a margem parece cair no meio do pasto */
+  agua?: Geometry | null
 }
 
 export interface RioMapa {
@@ -321,7 +342,7 @@ export interface RioMapa {
   geometria: Geometry
 }
 
-export type AssuntoImovel = "focos" | "desmatamento" | "acoes"
+export type AssuntoImovel = "focos" | "desmatamento" | "acoes" | "margens"
 
 export interface ImovelMapa {
   id: string
@@ -332,6 +353,8 @@ export interface ImovelMapa {
   desmatamento: boolean
   /** tem ação em aberto para o secretário (aparece nas cenas das ações) */
   acoes?: boolean
+  /** tem margem de rio sem mata acima de passeio (aparece na cena das margens) */
+  margens?: boolean
 }
 
 export interface NuvensMapa {
@@ -341,7 +364,7 @@ export interface NuvensMapa {
   visivel: boolean
 }
 
-export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, umNomePorRio = false, depurar = false, escala = 1, focosVisiveis = true, alertasVisiveis = true }: MapaTelaProps) {
+export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alertas, marcas, folga, nuvens, imoveis = [], imoveisDe = null, imovelAtivo = null, zoomMax = ZOOM_MAX, rios = [], rioAceso = null, umNomePorRio = false, depurar = false, escala = 1, focosVisiveis = true, alertasVisiveis = true, margens = [], margensVisiveis = false }: MapaTelaProps) {
   const caixa = useRef<HTMLDivElement>(null)
   const mapa = useRef<maplibregl.Map | null>(null)
   const pronto = useRef(false)
@@ -349,8 +372,8 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
   const [carregado, setCarregado] = useState(false)
   const nuvensNoMapa = useRef(new Set<string>())
   // os dados mais novos: quando o estilo termina de carregar, desenha o que já chegou
-  const atuais = useRef({ focos, alertas, contorno, vizinhos, unidades, imoveis, rios })
-  atuais.current = { focos, alertas, contorno, vizinhos, unidades, imoveis, rios }
+  const atuais = useRef({ focos, alertas, contorno, vizinhos, unidades, imoveis, rios, margens })
+  atuais.current = { focos, alertas, contorno, vizinhos, unidades, imoveis, rios, margens }
   // o contorno aceso fica em duas camadas que se revezam: a que sai apaga enquanto a que entra acende (nada pisca)
   const aceso = useRef<{ camada: "a" | "b"; chave: string | null }>({ camada: "a", chave: null })
 
@@ -380,6 +403,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     fonte("fundo")?.setData(fundoFC(d.contorno, d.vizinhos, d.unidades, d.rios))
     fonte("imoveis")?.setData(imoveisFC(d.imoveis))
     fonte("rios-rotulo")?.setData(nomesDosRiosFC(d.rios))
+    fonte("margens")?.setData(margensFC(d.margens))
   }
 
   useEffect(() => {
@@ -398,7 +422,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     mapa.current = m
     m.on("load", () => {
       const c = cores()
-      for (const id of ["fundo", "imoveis", "rios-rotulo", "rios-rotulo-um", "alertas", "focos"]) m.addSource(id, { type: "geojson", data: vazio })
+      for (const id of ["fundo", "imoveis", "rios-rotulo", "rios-rotulo-um", "alertas", "focos", "margens"]) m.addSource(id, { type: "geojson", data: vazio })
       // as unidades de conservação: fundo, embaixo de tudo, como se fossem do próprio mapa. Um tom por tipo: o parque na floresta,
       // os monumentos (a gruta e o rio) na água, as reservas particulares no verde mineral. Um fio branco bem fino em volta separa
       // a área do satélite e deixa ver as pequenas. Dizem onde a terra é protegida sem competir com o fogo e o desmatamento
@@ -428,7 +452,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       // véu mais forte e fio grosso com sombra, que se revezam entre duas camadas (a e b) para o anterior apagar enquanto o novo
       // acende. Começam apagados
       const troca = { duration: TROCA_IMOVEIS_MS, delay: 0 }
-      for (const [assunto, cor] of [["focos", c.crit], ["desmatamento", c.warn], ["acoes", c.warn]] as const) {
+      for (const [assunto, cor] of [["focos", c.crit], ["desmatamento", c.warn], ["acoes", c.warn], ["margens", c.warn]] as const) {
         const deles: maplibregl.FilterSpecification = ["==", ["get", assunto], true]
         m.addLayer({ id: `imoveis-${assunto}`, type: "fill", source: "imoveis", filter: deles, paint: { "fill-color": cor, "fill-opacity": 0, "fill-opacity-transition": troca } })
         m.addLayer({ id: `imoveis-${assunto}-fio`, type: "line", source: "imoveis", filter: deles, paint: { "line-color": c.card, "line-width": 1.2, "line-opacity": 0, "line-opacity-transition": troca } })
@@ -443,6 +467,27 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
       // grosso, com um fio branco por fora que o separa do satélite (de longe, o rio é visto mesmo sobre a mata escura)
       const trocaRio = { duration: TROCA_IMOVEIS_MS, delay: 0 }
       const soNenhum = soORio("")
+      // as margens de rio sem mata (a cena das margens): ocre, embaixo do rio, para o rio azul correr entre as margens que faltam.
+      // São faixas de uns 30 m: de longe só a linha grossa as mostra; de perto entram o preenchimento e um fio escuro sobre o satélite
+      const trocaMargem = { duration: TROCA_IMOVEIS_MS, delay: 0 }
+      m.addLayer({ id: "margens-fundo", type: "fill", source: "margens", filter: soDoTipo("margem"), paint: { "fill-color": c.warn, "fill-opacity": 0, "fill-opacity-transition": trocaMargem } })
+      m.addLayer({
+        id: "margens-fio",
+        type: "line",
+        source: "margens",
+        filter: soDoTipo("margem"),
+        layout: { "line-join": "round" },
+        paint: { "line-color": c.warn, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 4, 12, 2.5, 14, 1.5], "line-opacity": 0, "line-opacity-transition": trocaMargem },
+      })
+      // os córregos das margens, no azul dos rios e por cima do ocre: a margem sem mata é vista ao lado da água que ela suja
+      m.addLayer({
+        id: "margens-agua",
+        type: "line",
+        source: "margens",
+        filter: soDoTipo("agua"),
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": c.aguaClara, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 1.2, 12, 2, 14, 3], "line-opacity": 0, "line-opacity-transition": trocaMargem },
+      })
       m.addLayer({ id: "rios", type: "line", source: "fundo", filter: daCamada("rios"), layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.aguaClara, "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2.2, 14, 3.5], "line-opacity": 0.9 } })
       m.addLayer({ id: "rio-aceso-fio", type: "line", source: "fundo", filter: soNenhum, layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.card, "line-width": 8, "line-opacity": 0, "line-opacity-transition": trocaRio } })
       m.addLayer({ id: "rio-aceso", type: "line", source: "fundo", filter: soNenhum, layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": c.agua, "line-width": 4.5, "line-opacity": 0, "line-opacity-transition": trocaRio } })
@@ -562,7 +607,18 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
   useEffect(() => {
     if (mapa.current && pronto.current) aplicar(mapa.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focos, alertas, contorno, vizinhos, unidades, imoveis, rios])
+  }, [focos, alertas, contorno, vizinhos, unidades, imoveis, rios, margens])
+
+  // as margens sem mata acendem na cena delas e apagam fora dela
+  useEffect(() => {
+    const m = mapa.current
+    if (!m || !carregado || !pronto.current) return
+    m.setPaintProperty("margens-fundo", "fill-opacity", margensVisiveis ? OPACIDADE_MARGEM : 0)
+    m.setPaintProperty("margens-fio", "line-opacity", margensVisiveis ? OPACIDADE_MARGEM : 0)
+    m.setPaintProperty("margens-agua", "line-opacity", margensVisiveis ? 0.95 : 0)
+    naVez(m, "margens", ["margens-fundo", "margens-fio", "margens-agua"], margensVisiveis)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [carregado, margensVisiveis])
 
   // os rios aparecem na cena deles; o da vez acende (a troca de filtro é com a camada apagando e acendendo, sem piscar)
   useEffect(() => {
@@ -645,8 +701,9 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
   useEffect(() => {
     const m = mapa.current
     if (!m || !carregado || !pronto.current) return
-    for (const assunto of ["focos", "desmatamento", "acoes"] as const) {
-      m.setPaintProperty(`imoveis-${assunto}`, "fill-opacity", imoveisDe === assunto ? VEU_IMOVEL : 0)
+    for (const assunto of ["focos", "desmatamento", "acoes", "margens"] as const) {
+      // nas margens a fazenda é só o fio: o ocre das margens é o que se olha, e o véu ocre por cima o apagaria
+      m.setPaintProperty(`imoveis-${assunto}`, "fill-opacity", imoveisDe === assunto && assunto !== "margens" ? VEU_IMOVEL : 0)
       m.setPaintProperty(`imoveis-${assunto}-fio`, "line-opacity", imoveisDe === assunto ? 0.75 : 0)
       naVez(m, `imoveis-${assunto}`, [`imoveis-${assunto}`, `imoveis-${assunto}-fio`], imoveisDe === assunto)
     }
@@ -656,7 +713,7 @@ export function MapaTela({ contorno, vizinhos, unidades, enquadrar, focos, alert
     const chave = quer ? `${imoveisDe}:${quer}` : null
     if (chave === aceso.current.chave) return
     const acender = (k: "a" | "b", sim: boolean) => {
-      m.setPaintProperty(`imovel-${k}`, "fill-opacity", sim ? VEU_IMOVEL_ATIVO : 0)
+      m.setPaintProperty(`imovel-${k}`, "fill-opacity", sim && imoveisDe !== "margens" ? VEU_IMOVEL_ATIVO : 0)
       m.setPaintProperty(`imovel-${k}-sombra`, "line-opacity", sim ? 0.35 : 0)
       m.setPaintProperty(`imovel-${k}-fio`, "line-opacity", sim ? 1 : 0)
     }

@@ -208,9 +208,11 @@ interface LayerEditorProps {
   iconLocked: boolean
   /** a camada está desligada na lista: o mapa a mostra só enquanto a pessoa edita */
   hiddenOnMap: boolean
+  /** a camada pode servir de recorte do filtro "Onde" (lib/recorte.ts: áreas enviadas para o mapa): só então o interruptor aparece */
+  recorteAllowed?: boolean
 }
 
-export function LayerEditor({ savedName, edit, initial, onChange, onSave, onCancel, saving, error, iconLocked, hiddenOnMap }: LayerEditorProps) {
+export function LayerEditor({ savedName, edit, initial, onChange, onSave, onCancel, saving, error, iconLocked, hiddenOnMap, recorteAllowed }: LayerEditorProps) {
   const [moreOpen, setMoreOpen] = useState(false)
   const shape = edit.style.shape
   const setStyle = (style: LayerEdit['style']) => onChange({ ...edit, style })
@@ -300,6 +302,16 @@ export function LayerEditor({ savedName, edit, initial, onChange, onSave, onCanc
               </span>
               <Switch checked={edit.defaultVisibility} onCheckedChange={(v) => onChange({ ...edit, defaultVisibility: v })} aria-label="Já vem ligada" />
             </label>
+            {recorteAllowed && (
+              <label className="flex cursor-pointer items-center justify-between gap-3">
+                <span>
+                  <span className="block text-sm">Serve de recorte</span>
+                  <span className="block text-xs text-muted-foreground">Aparece em Filtros, em “Onde”, para ver só o que está dentro destas áreas.</span>
+                </span>
+                {/* desligado volta a "sem a chave": o "mudou algo?" não vê diferença entre os dois */}
+                <Switch checked={!!edit.recorte} onCheckedChange={(v) => onChange({ ...edit, recorte: v || undefined })} aria-label="Serve de recorte" />
+              </label>
+            )}
           </div>
         </Collapse>
       </section>

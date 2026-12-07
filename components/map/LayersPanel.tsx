@@ -10,6 +10,8 @@ import { LayerManager } from './LayerManager'
 import { LayerTree, type LayerTreeProps } from './LayerTree'
 import type { MapLayout } from './helpers/layer-layout'
 import type { SyncStatus } from './helpers/layout-sync'
+import type { GeometryKind } from './helpers/layers'
+import { OnMapCard } from './OnMapCard'
 import { PanelCard } from './PanelCard'
 
 // Painel Camadas (DESIGN.md 13.1): o mapa base primeiro (é a camada de baixo), depois as pastas de camadas da pessoa (uma por categoria, até ela organizar).
@@ -120,6 +122,10 @@ interface LayersPanelProps extends LayerManagerProps {
   shownBasemap: BasemapKey
   onBasemapChange: (key: BasemapKey) => void
   onReset: () => void
+  /** o que cada camada põe no mapa (áreas, trechos, pontos), pela geometria: o "No mapa agora" diz em palavras */
+  kinds?: Record<string, GeometryKind>
+  /** a área do filtro "Onde", quando há uma: o "No mapa agora" diz que os números são só de dentro dela */
+  recorteName?: string | null
   /** o editor de uma camada: quando existe, ocupa o painel no lugar da lista (a pessoa vê de onde veio: 8.4) */
   editing?: ReactNode
   /** a organização da pessoa (13.1): pastas e ordem. Sem ela (o catálogo ainda chega) a lista agrupa por categoria. */
@@ -133,7 +139,7 @@ interface LayersPanelProps extends LayerManagerProps {
   }
 }
 
-export function LayersPanel({ basemap, shownBasemap, onBasemapChange, onReset, editing, tree, ...layerProps }: LayersPanelProps) {
+export function LayersPanel({ basemap, shownBasemap, onBasemapChange, onReset, kinds, recorteName, editing, tree, ...layerProps }: LayersPanelProps) {
   const unavailable = basemap !== shownBasemap
   // quais camadas com áreas estão abertas: vive aqui (e não na lista) porque a lista é desmontada enquanto o editor está aberto,
   // e a pessoa precisa voltar para onde estava (8.4)
@@ -156,8 +162,26 @@ export function LayersPanel({ basemap, shownBasemap, onBasemapChange, onReset, e
     </div>
   ) : null
 
-  const listView = (
-    <div className="panel-rise space-y-4">
+  // Duas colunas quando o painel é largo (o tamanho é o do PAINEL, não o da tela: a pessoa pode estreitá-lo): à esquerda a lista, que é o que se
+  // procura; à direita o que está no mapa agora, o mapa base (que quase não se troca) e o "Voltar ao padrão". Estreito, uma coluna só, na
+  // mesma ordem: a lista primeiro, porque com muitas camadas ligadas o "No mapa agora" empurraria a lista para fora da vista.
+  const onMap = (
+    <OnMapCard
+      options={layerProps.options}
+      layout={tree?.layout}
+      activeLayers={layerProps.activeLayers}
+      counts={layerProps.counts}
+      kinds={kinds}
+      recorteName={recorteName}
+      status={layerProps.status}
+      filterNotes={layerProps.filterNotes}
+      onLayerToggle={layerProps.onLayerToggle}
+      onGroupToggle={layerProps.onGroupToggle}
+      onHideAll={layerProps.onHideAll}
+    />
+  )
+
+  const basemapCard = (
       <PanelCard title="Mapa base">
         <div role="radiogroup" aria-label="Mapa base" className="grid grid-cols-3 gap-2.5">
           {BASEMAP_KEYS.map((key) => {
@@ -187,7 +211,10 @@ export function LayersPanel({ basemap, shownBasemap, onBasemapChange, onReset, e
           </p>
         )}
       </PanelCard>
+  )
 
+  const list = (
+    <div className="min-w-0 space-y-4">
       {tree && layerProps.options.length > 0 ? (
         <LayerTree
           options={layerProps.options}
@@ -212,8 +239,20 @@ export function LayersPanel({ basemap, shownBasemap, onBasemapChange, onReset, e
       )}
 
       {tree && <LayoutStatusLine status={tree.status} onRetry={tree.onRetrySave} />}
+    </div>
+  )
 
-      <ResetButton onReset={onReset} />
+  const listView = (
+    <div className="@container">
+      <div className="panel-rise grid grid-cols-[minmax(0,1fr)] gap-4 @2xl:grid-cols-[minmax(0,1fr)_18rem] @2xl:items-start">
+        {list}
+        {/* no largo, a coluna da direita acompanha a rolagem da lista */}
+        <div className="space-y-4 @2xl:sticky @2xl:top-0">
+          {onMap}
+          {basemapCard}
+          <ResetButton onReset={onReset} />
+        </div>
+      </div>
     </div>
   )
 

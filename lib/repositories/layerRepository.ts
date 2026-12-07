@@ -18,7 +18,7 @@ function isValidTableSlug(slug: string): boolean {
  * @param schema The database schema, defaults to 'monitoramento'
  * @returns A GeoJSON FeatureCollection
  */
-export async function getGenericLayerData(layerId: number, schema: string = 'monitoramento', options?: { limit?: number; startDate?: Date; endDate?: Date; tenantId?: string | null }): Promise<MapFeatureCollection> {
+export async function getGenericLayerData(layerId: number, schema: string = 'monitoramento', options?: { limit?: number; startDate?: Date; endDate?: Date; tenantId?: string | null; recorte?: { layerId: number; tenantId?: string | null } }): Promise<MapFeatureCollection> {
 
     // Query otimizada usando as funções JSON do PostGIS
     // Se houver limite, usamos subquery para filtrar ANTES de agregar
@@ -37,6 +37,15 @@ export async function getGenericLayerData(layerId: number, schema: string = 'mon
     if (options?.endDate) {
         extraFilters.push(sql` AND data_registro <= ${options.endDate.toISOString()}::timestamp`);
     }
+    // Recorte (lib/recorte.ts): só o que encosta nas áreas da camada-recorte, já autorizada por quem chama
+    // (o dono das áreas do recorte é a organização de quem pede, não a da camada filtrada: uma camada global filtrada por um recorte da org)
+    const recorte = options?.recorte;
+    if (recorte) {
+        extraFilters.push(sql` AND EXISTS (SELECT 1 FROM ${sql.identifier(schema)}."layer_data" rc
+            WHERE rc.layer_id = ${recorte.layerId}
+              AND (rc.tenant_id IS NULL ${recorte.tenantId ? sql`OR rc.tenant_id = ${recorte.tenantId}::uuid` : sql``})
+              AND ST_Intersects(ld.geom, rc.geom))`);
+    }
     const dateClause = extraFilters.length ? sql.join(extraFilters, sql``) : sql``;
 
     const query = sql`
@@ -45,7 +54,7 @@ export async function getGenericLayerData(layerId: number, schema: string = 'mon
                 id,
                 geom,
                 properties
-            FROM ${sql.identifier(schema)}."layer_data"
+            FROM ${sql.identifier(schema)}."layer_data" ld
             WHERE layer_id = ${layerId}
             ${dateClause}
             ${limitClause}

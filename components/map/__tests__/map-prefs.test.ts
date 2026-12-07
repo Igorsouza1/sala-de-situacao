@@ -24,6 +24,16 @@ describe('preferências por região', () => {
     })
   })
 
+  it('lembra o recorte do filtro "Onde", e "a região toda" escolhida (null); valor estranho é ignorado', () => {
+    const store = fakeStore()
+    saveRegionPrefs(1, { recorte: 'bacia-rio-da-prata' }, store)
+    expect(readRegionPrefs(1, store).recorte).toBe('bacia-rio-da-prata')
+    saveRegionPrefs(1, { recorte: null }, store)
+    expect(readRegionPrefs(1, store).recorte).toBeNull()
+    store.setItem('prisma:mapa:regiao:1', JSON.stringify({ v: 1, recorte: "x'; drop" }))
+    expect('recorte' in readRegionPrefs(1, store)).toBe(false)
+  })
+
   it('cada região guarda a sua', () => {
     const store = fakeStore()
     saveRegionPrefs(1, { layers: ['a'] }, store)

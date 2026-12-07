@@ -359,3 +359,21 @@ describe('cor e transparência da pessoa', () => {
     expect(out.baseStyle).toMatchObject({ fillColor: '#ff0000', opacity: 0.5 })
   })
 })
+
+describe('recorte no editor (lib/recorte.ts)', () => {
+  const layer = { name: 'Bacia', visualConfig: { baseStyle: { type: 'polygon', color: '#123456', fillColor: '#123456', fillOpacity: 0.2 } } }
+
+  it('readEdit só traz recorte quando está ligado no catálogo', () => {
+    expect(readEdit(layer).recorte).toBeUndefined()
+    expect('recorte' in readEdit(layer)).toBe(false)
+    expect(readEdit({ ...layer, visualConfig: { ...layer.visualConfig, recorte: true } }).recorte).toBe(true)
+  })
+
+  it('applyEdit grava ao ligar e tira a chave ao desligar, sem mexer no resto', () => {
+    const on = applyEdit(layer.visualConfig, { ...readEdit(layer), recorte: true })
+    expect(on.recorte).toBe(true)
+    expect(on.baseStyle.color).toBe('#123456')
+    const off = applyEdit(on, readEdit(layer))
+    expect('recorte' in off).toBe(false)
+  })
+})

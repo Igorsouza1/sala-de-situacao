@@ -1,4 +1,4 @@
-import { affectsLine, filterLine, filterNoteFor, initialVisibleSlugs, isLayerOn, restoreVisibleSlugs } from '../helpers/layers'
+import { affectsLine, filterLine, filterNoteFor, initialVisibleSlugs, geometryKind, isLayerOn, onMapLine, restoreVisibleSlugs } from '../helpers/layers'
 
 describe('initialVisibleSlugs', () => {
   const bonito = [
@@ -100,5 +100,42 @@ describe('restoreVisibleSlugs', () => {
 
   it('lista vazia salva é uma escolha (ocultou todas) e vale', () => {
     expect(restoreVisibleSlugs(catalogo, [])).toEqual([])
+  })
+})
+
+describe('onMapLine', () => {
+  it('diz quantas coisas a camada mostra, com o nome do que é', () => {
+    expect(onMapLine(128, 'polygon')).toBe('128 áreas no mapa')
+    expect(onMapLine(1, 'polygon')).toBe('1 área no mapa')
+    expect(onMapLine(3, 'line')).toBe('3 trechos no mapa')
+    expect(onMapLine(1, 'point')).toBe('1 ponto no mapa')
+  })
+
+  it('número grande com separador de milhar', () => {
+    expect(onMapLine(12345, 'polygon')).toBe('12.345 áreas no mapa')
+  })
+
+  it('zero com filtro diz que o filtro escondeu tudo; o filtro que não zera fica na lista, não aqui', () => {
+    expect(onMapLine(0, 'point', 'período')).toBe('Nenhum resultado para o período escolhido.')
+    expect(onMapLine(40, 'point', 'período')).toBe('40 pontos no mapa')
+  })
+
+  it('sem contagem, zero sem filtro ou sem tipo (raster, mapa de calor): sem frase', () => {
+    expect(onMapLine(undefined, 'polygon')).toBeNull()
+    expect(onMapLine(0, 'polygon')).toBeNull()
+    expect(onMapLine(5, undefined)).toBeNull()
+  })
+})
+
+describe('geometryKind', () => {
+  it('lê o tipo da primeira geometria, simples ou múltipla', () => {
+    expect(geometryKind([{ geometry: { type: 'MultiPolygon' } }])).toBe('polygon')
+    expect(geometryKind([{ geometry: null }, { geometry: { type: 'LineString' } }])).toBe('line')
+    expect(geometryKind([{ geometry: { type: 'MultiPoint' } }])).toBe('point')
+  })
+
+  it('sem geometria, sem tipo', () => {
+    expect(geometryKind([])).toBeUndefined()
+    expect(geometryKind([{ geometry: { type: 'GeometryCollection' } }])).toBeUndefined()
   })
 })

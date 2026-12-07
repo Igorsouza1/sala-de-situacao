@@ -4,6 +4,8 @@ import { lerAcoesTela, lerAlertasTela, lerAreaTela, lerClimaTela, lerEstacoesTel
 import { buscarPrevisao } from '@/lib/tela/previsao'
 import { type AcaoTela, alertaDoMes, type DadosTela, EstacaoClima, NuvensTela, PrevisaoTela, UnidadeTela } from '@/lib/tela/boletim'
 import type { FormosoTela, LinhaDeRio, TelemetriaRio } from '@/lib/tela/rios'
+import type { MargensTela } from '@/lib/tela/margens'
+import margensDeBonito from '@/lib/tela/dados/margens.json'
 
 // GET /api/tela/boletim?regiao_id=N — tudo o que a tela (TV) mostra, numa resposta só: só a área do município da região. A TV monta as frases e as cenas
 // com a mesma regra pura (lib/tela/boletim.ts), para o "há 3 dias" andar com o relógio entre uma busca e outra.
@@ -103,6 +105,8 @@ export async function GET(request: Request) {
       previsao,
       nuvens,
       acoes,
+      // as margens sem mata são calculadas uma vez, no banco local (scripts/calcular-margens.py), e só para Bonito
+      margens: regiao.nome.trim().toLowerCase() === 'bonito' ? (margensDeBonito as unknown as MargensTela) : null,
       geradoEm: new Date().toISOString(),
     }
     return apiSuccess(dados)
